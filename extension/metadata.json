@@ -8,5 +8,6 @@
     "48"
   ],
   "settings-schema": "org.gnome.shell.extensions.edgenote",
+  "url": "https://github.com/deenqtt/edgenote",
   "version": 1
 }
