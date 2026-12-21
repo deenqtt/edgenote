@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.edgenote" path="/org/gnome/shell/extensions/edgenote/">
+    <key name="toggle-shortcut" type="as">
+      <default><![CDATA[['<Super><Alt>n']]]></default>
+      <summary>Toggle EdgeNote shortcut</summary>
+      <description>Global keyboard shortcut to expand or collapse EdgeNote.</description>
+    </key>
+    <key name="card-width" type="i">
+      <range min="240" max="560"/>
+      <default>320</default>
+      <summary>Expanded card width</summary>
+      <description>Width in pixels of the floating EdgeNote card when expanded.</description>
+    </key>
+    <key name="top-offset-percent" type="i">
+      <range min="4" max="75"/>
+      <default>10</default>
+      <summary>Vertical position (%)</summary>
+      <description>Distance from the top of the primary monitor as a percentage of screen height.</description>
+    </key>
+    <key name="max-height-percent" type="i">
+      <range min="25" max="85"/>
+      <default>60</default>
+      <summary>Maximum auto-height (%)</summary>
+      <description>Maximum percentage of monitor height before the note body scrolls internally.</description>
+    </key>
+    <key name="font-size" type="i">
+      <range min="10" max="22"/>
+      <default>13</default>
+      <summary>Editor font size</summary>
+      <description>Font size in pixels inside the EdgeNote editor.</description>
+    </key>
+    <key name="hide-in-fullscreen" type="b">
+      <default>true</default>
+      <summary>Hide in fullscreen apps</summary>
+      <description>Automatically hide the edge pill when a fullscreen window is active on the primary monitor.</description>
+    </key>
+  </schema>
+</schemalist>
