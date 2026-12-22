@@ -1,5 +1,6 @@
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
 import Pango from 'gi://Pango';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
@@ -16,6 +17,7 @@ import {
     computeMinCardHeight,
     computePillRect,
     computeSnapFromDrag,
+    findMonitorIndexAtPoint,
     normalizeEdge,
 } from '../lib/layout.js';
 import {
@@ -77,9 +79,11 @@ export class EdgeNoteOverlay {
         this._isDark = Boolean(isDark);
 
         this._isExpanded = false;
+        this._isCollapsing = false;
         this._isPinned = false;
         this._isHovered = false;
         this._isDragging = false;
+        this._dragGrab = null;
         this._dragCaptureId = 0;
         this._dragState = null;
         this._savingDragSettings = false;
@@ -433,7 +437,11 @@ export class EdgeNoteOverlay {
     }
 
     _getMonitor() {
-        return Main.layoutManager.primaryMonitor || Main.layoutManager.monitors[0] || {
+        const monitors = Main.layoutManager.monitors || [];
+        const savedIdx = this._settings.get_int('dock-monitor');
+        if (savedIdx >= 0 && savedIdx < monitors.length)
+            return monitors[savedIdx];
+        return Main.layoutManager.primaryMonitor || monitors[0] || {
             x: 0,
             y: 0,
             width: 1920,
@@ -486,7 +494,21 @@ export class EdgeNoteOverlay {
     }
 
     _repositionImmediate() {
+        this._isCollapsing = false;
         this._shell.remove_all_transitions();
+        this._pillShell.remove_all_transitions();
+        this._expandedRow.remove_all_transitions();
+
+        if (this._isExpanded) {
+            this._pillShell.hide();
+            this._expandedRow.opacity = 255;
+            this._expandedRow.show();
+        } else {
+            this._expandedRow.hide();
+            this._pillShell.opacity = 255;
+            this._pillShell.show();
+        }
+
         const rect = this._isExpanded
             ? this._computeCurrentCardRect()
             : this._computeCurrentPillRect(this._isHovered);
@@ -705,6 +727,7 @@ export class EdgeNoteOverlay {
         }
 
         this._cancelPillDrag();
+        this._isCollapsing = false;
         this._isExpanded = true;
         this._isHovered = false;
         this._pillBar.remove_style_class_name('edgenote-pill-bar-hover');
@@ -756,6 +779,7 @@ export class EdgeNoteOverlay {
 
         this._saveCurrentScrollPos();
         this._isExpanded = false;
+        this._isCollapsing = true;
         this._isHovered = false;
         this._releaseModal();
 
@@ -767,11 +791,31 @@ export class EdgeNoteOverlay {
             opacity: 0,
             duration: 90,
             mode: Clutter.AnimationMode.EASE_OUT_QUAD,
-            onComplete: () => {
+            onStopped: () => {
                 if (!this._isExpanded)
                     this._expandedRow.hide();
             },
         });
+
+        const revealPill = () => {
+            this._isCollapsing = false;
+            if (this._isExpanded || !this._pillShell)
+                return;
+            this._expandedRow?.hide();
+            this._pillShell.show();
+            this._pillShell.opacity = 0;
+            this._pillShell.ease({
+                opacity: 255,
+                duration: 110,
+                mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+                onStopped: () => {
+                    if (!this._isExpanded && this._pillShell) {
+                        this._pillShell.show();
+                        this._pillShell.opacity = 255;
+                    }
+                },
+            });
+        };
 
         const pill = this._computeCurrentPillRect(false);
         this._shell.ease({
@@ -781,17 +825,7 @@ export class EdgeNoteOverlay {
             height: pill.height,
             duration: 200,
             mode: Clutter.AnimationMode.EASE_IN_OUT_QUAD,
-            onComplete: () => {
-                if (this._isExpanded)
-                    return;
-                this._pillShell.opacity = 0;
-                this._pillShell.show();
-                this._pillShell.ease({
-                    opacity: 255,
-                    duration: 110,
-                    mode: Clutter.AnimationMode.EASE_OUT_QUAD,
-                });
-            },
+            onStopped: () => revealPill(),
         });
     }
 
@@ -855,10 +889,20 @@ export class EdgeNoteOverlay {
 
     // ---- Collapsed Pill Hover & Dragging ----
 
+    _ensurePillVisible() {
+        if (this._isExpanded || !this._pillShell)
+            return;
+        this._expandedRow?.hide();
+        this._pillShell.show();
+        if (this._pillShell.opacity < 255)
+            this._pillShell.opacity = 255;
+    }
+
     _onPillEnter() {
-        if (this._isExpanded || this._isDragging)
+        if (this._isExpanded || this._isDragging || this._isCollapsing)
             return Clutter.EVENT_PROPAGATE;
 
+        this._ensurePillVisible();
         this._isHovered = true;
         this._pillBar.add_style_class_name('edgenote-pill-bar-hover');
         const hoverRect = this._computeCurrentPillRect(true);
@@ -873,9 +917,10 @@ export class EdgeNoteOverlay {
     }
 
     _onPillLeave() {
-        if (this._isExpanded || this._isDragging)
+        if (this._isExpanded || this._isDragging || this._isCollapsing)
             return Clutter.EVENT_PROPAGATE;
 
+        this._ensurePillVisible();
         this._isHovered = false;
         this._pillBar.remove_style_class_name('edgenote-pill-bar-hover');
         const idleRect = this._computeCurrentPillRect(false);
@@ -910,6 +955,9 @@ export class EdgeNoteOverlay {
 
     _beginPillDrag(event) {
         this._cancelPillDrag();
+        this._isCollapsing = false;
+        this._ensurePillVisible();
+
         const [startX, startY] = event.get_coords();
         this._dragState = {
             startX,
@@ -917,7 +965,18 @@ export class EdgeNoteOverlay {
             moved: false,
         };
 
-        this._dragCaptureId = global.stage.connect('captured-event', (_stage, ev) => {
+        // Acquire a real compositor grab so Wayland delivers ALL motion & release
+        // events across every monitor and over any Wayland/XWayland window.
+        try {
+            const grab = Main.pushModal(this._shell, {
+                actionMode: Shell.ActionMode.POPUP,
+            });
+            this._dragGrab = grab;
+        } catch (err) {
+            console.error('[EdgeNote] Failed to acquire drag modal grab:', err);
+        }
+
+        this._dragCaptureId = this._shell.connect('captured-event', (_actor, ev) => {
             return this._onPillDragEvent(ev);
         });
     }
@@ -927,6 +986,24 @@ export class EdgeNoteOverlay {
             return Clutter.EVENT_PROPAGATE;
 
         const type = event.type();
+
+        if (type === Clutter.EventType.KEY_PRESS) {
+            if (event.get_key_symbol() === Clutter.KEY_Escape) {
+                this._cancelPillDrag();
+                this._pillBar.remove_style_class_name('edgenote-pill-bar-hover');
+                const orig = this._computeCurrentPillRect(false);
+                this._shell.ease({
+                    x: orig.x,
+                    y: orig.y,
+                    width: orig.width,
+                    height: orig.height,
+                    duration: 160,
+                    mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
+                });
+            }
+            return Clutter.EVENT_STOP;
+        }
+
         if (type === Clutter.EventType.MOTION) {
             const [evX, evY] = event.get_coords();
             const dx = evX - this._dragState.startX;
@@ -936,19 +1013,27 @@ export class EdgeNoteOverlay {
                 this._dragState.moved = true;
                 this._isDragging = true;
                 this._shell.remove_all_transitions();
+                this._ensurePillVisible();
                 this._pillShell.add_style_class_name('edgenote-pill-dragging');
                 this._pillBar.add_style_class_name('edgenote-pill-bar-hover');
                 this._shell.set_size(PILL_WIDTH_DRAG, PILL_HEIGHT);
+                try {
+                    global.display.set_cursor(Meta.Cursor.MOVE_OR_RESIZE_WINDOW);
+                } catch (_err) {
+                    // Ignore cursor errors on headless backends
+                }
             }
 
             if (this._dragState.moved) {
-                const monitor = this._getMonitor();
+                const monitors = Main.layoutManager.monitors || [this._getMonitor()];
+                const targetIdx = findMonitorIndexAtPoint(monitors, evX, evY);
+                const monitor = monitors[targetIdx] || this._getMonitor();
                 const nx = clamp(evX - PILL_WIDTH_DRAG / 2, monitor.x, monitor.x + monitor.width - PILL_WIDTH_DRAG);
-                const ny = clamp(evY - PILL_HEIGHT / 2, monitor.y + 36, monitor.y + monitor.height - PILL_HEIGHT - 16);
+                const ny = clamp(evY - PILL_HEIGHT / 2, monitor.y + 36, monitor.y + monitor.height - PILL_HEIGHT - 24);
                 this._shell.set_position(nx, ny);
                 return Clutter.EVENT_STOP;
             }
-            return Clutter.EVENT_PROPAGATE;
+            return Clutter.EVENT_STOP;
         }
 
         if (type === Clutter.EventType.BUTTON_RELEASE) {
@@ -959,7 +1044,9 @@ export class EdgeNoteOverlay {
             if (!moved) {
                 this.expand();
             } else {
-                const monitor = this._getMonitor();
+                const monitors = Main.layoutManager.monitors || [this._getMonitor()];
+                const monitorIdx = findMonitorIndexAtPoint(monitors, evX, evY);
+                const monitor = monitors[monitorIdx] || this._getMonitor();
                 const { edge, topOffsetPercent } = computeSnapFromDrag({
                     monitor,
                     pointerX: evX,
@@ -969,6 +1056,8 @@ export class EdgeNoteOverlay {
 
                 this._savingDragSettings = true;
                 try {
+                    if (this._settings.get_int('dock-monitor') !== monitorIdx)
+                        this._settings.set_int('dock-monitor', monitorIdx);
                     if (this._settings.get_string('dock-edge') !== edge)
                         this._settings.set_string('dock-edge', edge);
                     if (this._settings.get_int('top-offset-percent') !== topOffsetPercent)
@@ -980,6 +1069,7 @@ export class EdgeNoteOverlay {
                 this._syncEdgeClasses();
                 this._isHovered = false;
                 this._pillBar.remove_style_class_name('edgenote-pill-bar-hover');
+                this._ensurePillVisible();
 
                 const target = this._computeCurrentPillRect(false);
                 this._shell.remove_all_transitions();
@@ -995,18 +1085,31 @@ export class EdgeNoteOverlay {
             return Clutter.EVENT_STOP;
         }
 
-        return Clutter.EVENT_PROPAGATE;
+        return Clutter.EVENT_STOP;
     }
 
     _cancelPillDrag() {
-        if (this._dragCaptureId !== 0) {
-            global.stage.disconnect(this._dragCaptureId);
+        if (this._dragCaptureId !== 0 && this._shell) {
+            this._shell.disconnect(this._dragCaptureId);
             this._dragCaptureId = 0;
+        }
+        if (this._dragGrab) {
+            try {
+                Main.popModal(this._dragGrab);
+            } catch (err) {
+                console.error('[EdgeNote] Failed to pop drag modal grab:', err);
+            }
+            this._dragGrab = null;
         }
         this._dragState = null;
         if (this._isDragging) {
             this._isDragging = false;
             this._pillShell?.remove_style_class_name('edgenote-pill-dragging');
+            try {
+                global.display.set_cursor(Meta.Cursor.DEFAULT);
+            } catch (_err) {
+                // Ignore cursor errors on headless backends
+            }
         }
     }
 

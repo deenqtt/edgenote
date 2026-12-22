@@ -3,14 +3,14 @@
  * Pure ESM (no GNOME/GI dependencies) so geometry math is unit-tested cleanly.
  */
 
-export const PILL_WIDTH_IDLE = 12;
-export const PILL_WIDTH_HOVER = 20;
-export const PILL_WIDTH_DRAG = 22;
+export const PILL_WIDTH_IDLE = 14;
+export const PILL_WIDTH_HOVER = 22;
+export const PILL_WIDTH_DRAG = 26;
 export const PILL_HEIGHT = 64;
 export const TAB_RAIL_WIDTH = 34;
 
 export const MIN_TOP_OFFSET_PERCENT = 4;
-export const MAX_TOP_OFFSET_PERCENT = 90;
+export const MAX_TOP_OFFSET_PERCENT = 86;
 
 export function clamp(value, min, max) {
     return Math.min(Math.max(value, min), max);
@@ -21,12 +21,40 @@ export function normalizeEdge(edge) {
 }
 
 /**
+ * Finds the index of the monitor containing (x, y), or falls back to
+ * nearest monitor by center distance if (x, y) lies outside all rects.
+ */
+export function findMonitorIndexAtPoint(monitors, x, y) {
+    if (!Array.isArray(monitors) || monitors.length === 0)
+        return 0;
+
+    for (let i = 0; i < monitors.length; i++) {
+        const m = monitors[i];
+        if (x >= m.x && x < m.x + m.width && y >= m.y && y < m.y + m.height)
+            return i;
+    }
+
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < monitors.length; i++) {
+        const m = monitors[i];
+        const cx = m.x + m.width / 2;
+        const cy = m.y + m.height / 2;
+        const d = Math.hypot(x - cx, y - cy);
+        if (d < bestDist) {
+            bestDist = d;
+            bestIdx = i;
+        }
+    }
+    return bestIdx;
+}
+
+/**
  * Computes minimum card height so vertical side tabs never overflow past
  * the bottom edge of the note card.
  */
 export function computeMinCardHeight(tabCount = 1, baseMinHeight = 140) {
     const safeTabs = Math.max(1, Math.round(tabCount));
-    // Active tab with close button (~46px) + inactive tabs (~32px) + add button (30px) + spacing + top/bottom margins
     const railHeight = 14 + 48 + Math.max(0, safeTabs - 1) * 37 + 35 + 16;
     return Math.max(Math.round(baseMinHeight), railHeight);
 }
@@ -71,7 +99,7 @@ export function computePillRect({
     const y = clamp(
         monitor.y + yOffset,
         monitor.y + 36,
-        monitor.y + monitor.height - pillHeight - 16
+        monitor.y + monitor.height - pillHeight - 24
     );
     const x = side === 'left'
         ? monitor.x
@@ -100,7 +128,7 @@ export function computeSnapFromDrag({
     const topY = clamp(
         pointerY - pillHeight / 2,
         monitor.y + 36,
-        monitor.y + monitor.height - pillHeight - 16
+        monitor.y + monitor.height - pillHeight - 24
     );
     const rawPercent = ((topY - monitor.y) / Math.max(1, monitor.height)) * 100;
     const topOffsetPercent = clamp(

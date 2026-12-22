@@ -15,6 +15,12 @@
       <summary>Docked screen edge</summary>
       <description>Screen edge where the EdgeNote pill and expanded card dock ('right' or 'left').</description>
     </key>
+    <key name="dock-monitor" type="i">
+      <range min="-1" max="16"/>
+      <default>-1</default>
+      <summary>Docked monitor index</summary>
+      <description>Monitor index where EdgeNote docks (-1 uses the primary monitor).</description>
+    </key>
     <key name="card-width" type="i">
       <range min="240" max="560"/>
       <default>320</default>

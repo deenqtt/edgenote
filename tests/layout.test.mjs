@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+    PILL_WIDTH_IDLE,
+    PILL_WIDTH_HOVER,
     TAB_RAIL_WIDTH,
     computeExpandedHeight,
     computeMinCardHeight,
     computePillRect,
     computeCardRect,
     computeSnapFromDrag,
+    findMonitorIndexAtPoint,
     isDarkColorScheme,
     clamp,
 } from '../extension/lib/layout.js';
@@ -61,16 +64,16 @@ test('computeMinCardHeight scales up when multiple tabs exist', () => {
 test('computePillRect hugs right or left edge of monitor at topOffsetPercent', () => {
     const monitor = { x: 1920, y: 0, width: 1920, height: 1080 };
     const rightIdle = computePillRect({ monitor, topOffsetPercent: 10, hovered: false, edge: 'right' });
-    assert.deepEqual(rightIdle, { x: 3828, y: 108, width: 12, height: 64 });
+    assert.deepEqual(rightIdle, { x: 3840 - PILL_WIDTH_IDLE, y: 108, width: PILL_WIDTH_IDLE, height: 64 });
 
     const rightHover = computePillRect({ monitor, topOffsetPercent: 10, hovered: true, edge: 'right' });
-    assert.deepEqual(rightHover, { x: 3820, y: 108, width: 20, height: 64 });
+    assert.deepEqual(rightHover, { x: 3840 - PILL_WIDTH_HOVER, y: 108, width: PILL_WIDTH_HOVER, height: 64 });
 
     const leftIdle = computePillRect({ monitor, topOffsetPercent: 50, hovered: false, edge: 'left' });
-    assert.deepEqual(leftIdle, { x: 1920, y: 540, width: 12, height: 64 });
+    assert.deepEqual(leftIdle, { x: 1920, y: 540, width: PILL_WIDTH_IDLE, height: 64 });
 
     const leftHover = computePillRect({ monitor, topOffsetPercent: 50, hovered: true, edge: 'left' });
-    assert.deepEqual(leftHover, { x: 1920, y: 540, width: 20, height: 64 });
+    assert.deepEqual(leftHover, { x: 1920, y: 540, width: PILL_WIDTH_HOVER, height: 64 });
 });
 
 test('computeSnapFromDrag snaps to nearest horizontal edge and clamps vertical percent', () => {
@@ -82,7 +85,17 @@ test('computeSnapFromDrag snaps to nearest horizontal edge and clamps vertical p
 
     const rightBottomSnap = computeSnapFromDrag({ monitor, pointerX: 1700, pointerY: 1050 });
     assert.equal(rightBottomSnap.edge, 'right');
-    assert.equal(rightBottomSnap.topOffsetPercent, 90);
+    assert.equal(rightBottomSnap.topOffsetPercent, 86);
+});
+
+test('findMonitorIndexAtPoint locates correct monitor in dual-monitor setup', () => {
+    const monitors = [
+        { x: 0, y: 0, width: 1920, height: 1080 },
+        { x: 1920, y: 0, width: 1920, height: 1080 },
+    ];
+    assert.equal(findMonitorIndexAtPoint(monitors, 100, 400), 0);
+    assert.equal(findMonitorIndexAtPoint(monitors, 2100, 400), 1);
+    assert.equal(findMonitorIndexAtPoint(monitors, 3830, 500), 1);
 });
 
 test('computeCardRect supports left/right edge and outer tabRailWidth', () => {
