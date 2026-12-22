@@ -16,9 +16,28 @@ export default class EdgeNotePreferences extends ExtensionPreferences {
         // ---- Layout & Sizing ----
         const layoutGroup = new Adw.PreferencesGroup({
             title: 'Layout & Sizing',
-            description: 'Sesuaikan posisi, lebar kartu, dan batas tinggi otomatis di tepi kanan layar.',
+            description: 'Sesuaikan posisi, tepi layar, lebar kartu, dan batas tinggi otomatis. Kamu juga bisa langsung drag pill-nya di layar.',
         });
         page.add(layoutGroup);
+
+        const edgeModel = Gtk.StringList.new(['Kanan', 'Kiri']);
+        const edgeRow = new Adw.ComboRow({
+            title: 'Tepi Layar',
+            subtitle: 'Sisi layar tempat EdgeNote menempel (bisa juga di-drag langsung)',
+            model: edgeModel,
+            selected: settings.get_string('dock-edge') === 'left' ? 1 : 0,
+        });
+        edgeRow.connect('notify::selected', () => {
+            const next = edgeRow.selected === 1 ? 'left' : 'right';
+            if (settings.get_string('dock-edge') !== next)
+                settings.set_string('dock-edge', next);
+        });
+        settings.connect('changed::dock-edge', () => {
+            const idx = settings.get_string('dock-edge') === 'left' ? 1 : 0;
+            if (edgeRow.selected !== idx)
+                edgeRow.selected = idx;
+        });
+        layoutGroup.add(edgeRow);
 
         const widthRow = new Adw.SpinRow({
             title: 'Lebar Kartu (px)',
@@ -30,8 +49,8 @@ export default class EdgeNotePreferences extends ExtensionPreferences {
 
         const topRow = new Adw.SpinRow({
             title: 'Posisi Vertikal (%)',
-            subtitle: 'Jarak dari atas layar (default 10%)',
-            adjustment: new Gtk.Adjustment({ lower: 4, upper: 75, step_increment: 2, page_increment: 10 }),
+            subtitle: 'Jarak dari atas layar (4% – 90%, bisa juga di-drag langsung)',
+            adjustment: new Gtk.Adjustment({ lower: 4, upper: 90, step_increment: 2, page_increment: 10 }),
         });
         settings.bind('top-offset-percent', topRow, 'value', Gio.SettingsBindFlags.DEFAULT);
         layoutGroup.add(topRow);
@@ -72,7 +91,7 @@ export default class EdgeNotePreferences extends ExtensionPreferences {
 
         const fullscreenRow = new Adw.SwitchRow({
             title: 'Sembunyikan saat Fullscreen',
-            subtitle: 'Sembunyikan tab tepi kanan saat menonton video atau aplikasi fullscreen',
+            subtitle: 'Sembunyikan tab tepi layar saat menonton video atau aplikasi fullscreen',
         });
         settings.bind('hide-in-fullscreen', fullscreenRow, 'active', Gio.SettingsBindFlags.DEFAULT);
         behaviorGroup.add(fullscreenRow);

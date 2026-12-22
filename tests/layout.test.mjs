@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+    TAB_RAIL_WIDTH,
     computeExpandedHeight,
+    computeMinCardHeight,
     computePillRect,
     computeCardRect,
+    computeSnapFromDrag,
     isDarkColorScheme,
     clamp,
 } from '../extension/lib/layout.js';
@@ -50,36 +53,74 @@ test('computeExpandedHeight caps at maxHeightPercent and flags scrollable', () =
     assert.equal(result.scrollable, true);
 });
 
-test('computePillRect hugs right edge of monitor at topOffsetPercent', () => {
-    const monitor = { x: 1920, y: 0, width: 1920, height: 1080 };
-    const idle = computePillRect({ monitor, topOffsetPercent: 10, hovered: false });
-    assert.deepEqual(idle, { x: 3828, y: 108, width: 12, height: 64 });
-
-    const hovered = computePillRect({ monitor, topOffsetPercent: 10, hovered: true });
-    assert.deepEqual(hovered, { x: 3820, y: 108, width: 20, height: 64 });
+test('computeMinCardHeight scales up when multiple tabs exist', () => {
+    assert.equal(computeMinCardHeight(1, 140), 140);
+    assert.ok(computeMinCardHeight(5, 140) > 220);
 });
 
-test('computeCardRect stays within monitor vertical bounds with right margin', () => {
+test('computePillRect hugs right or left edge of monitor at topOffsetPercent', () => {
+    const monitor = { x: 1920, y: 0, width: 1920, height: 1080 };
+    const rightIdle = computePillRect({ monitor, topOffsetPercent: 10, hovered: false, edge: 'right' });
+    assert.deepEqual(rightIdle, { x: 3828, y: 108, width: 12, height: 64 });
+
+    const rightHover = computePillRect({ monitor, topOffsetPercent: 10, hovered: true, edge: 'right' });
+    assert.deepEqual(rightHover, { x: 3820, y: 108, width: 20, height: 64 });
+
+    const leftIdle = computePillRect({ monitor, topOffsetPercent: 50, hovered: false, edge: 'left' });
+    assert.deepEqual(leftIdle, { x: 1920, y: 540, width: 12, height: 64 });
+
+    const leftHover = computePillRect({ monitor, topOffsetPercent: 50, hovered: true, edge: 'left' });
+    assert.deepEqual(leftHover, { x: 1920, y: 540, width: 20, height: 64 });
+});
+
+test('computeSnapFromDrag snaps to nearest horizontal edge and clamps vertical percent', () => {
     const monitor = { x: 0, y: 0, width: 1920, height: 1080 };
-    const normal = computeCardRect({
+
+    const leftSnap = computeSnapFromDrag({ monitor, pointerX: 200, pointerY: 540 });
+    assert.equal(leftSnap.edge, 'left');
+    assert.equal(leftSnap.topOffsetPercent, 47);
+
+    const rightBottomSnap = computeSnapFromDrag({ monitor, pointerX: 1700, pointerY: 1050 });
+    assert.equal(rightBottomSnap.edge, 'right');
+    assert.equal(rightBottomSnap.topOffsetPercent, 90);
+});
+
+test('computeCardRect supports left/right edge and outer tabRailWidth', () => {
+    const monitor = { x: 0, y: 0, width: 1920, height: 1080 };
+    const rightCard = computeCardRect({
         monitor,
         topOffsetPercent: 10,
         cardWidth: 320,
         cardHeight: 240,
-        rightMargin: 10,
+        edgeMargin: 10,
+        edge: 'right',
+        tabRailWidth: TAB_RAIL_WIDTH,
     });
-    assert.deepEqual(normal, { x: 1590, y: 108, width: 320, height: 240 });
+    assert.deepEqual(rightCard, {
+        x: 1920 - (320 + TAB_RAIL_WIDTH) - 10,
+        y: 108,
+        width: 320 + TAB_RAIL_WIDTH,
+        cardWidth: 320,
+        height: 240,
+    });
 
-    // Near bottom edge should clamp upward so card never overflows off-screen
-    const clamped = computeCardRect({
+    const leftCard = computeCardRect({
         monitor,
         topOffsetPercent: 85,
         cardWidth: 320,
         cardHeight: 400,
-        rightMargin: 10,
+        edgeMargin: 10,
         bottomMargin: 24,
+        edge: 'left',
+        tabRailWidth: TAB_RAIL_WIDTH,
     });
-    assert.deepEqual(clamped, { x: 1590, y: 656, width: 320, height: 400 });
+    assert.deepEqual(leftCard, {
+        x: 10,
+        y: 656,
+        width: 320 + TAB_RAIL_WIDTH,
+        cardWidth: 320,
+        height: 400,
+    });
 });
 
 test('isDarkColorScheme maps GNOME color-scheme & gtk-theme accurately', () => {

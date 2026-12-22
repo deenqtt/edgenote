@@ -1,7 +1,7 @@
 {
   "uuid": "edgenote@deden.local",
   "name": "EdgeNote",
-  "description": "Minimalist right-edge floating scratchpad with dynamic auto-height, smooth morph animations, pin mode, and automatic GNOME Dark/Light theme sync.",
+  "description": "Minimalist edge-docked floating scratchpad with multi-note side tabs, draggable edge handle, smooth scrollable multiline editor, pin mode, and automatic GNOME Dark/Light theme sync.",
   "shell-version": [
     "46",
     "47",
@@ -9,5 +9,5 @@
   ],
   "settings-schema": "org.gnome.shell.extensions.edgenote",
   "url": "https://github.com/deenqtt/edgenote",
-  "version": 1
+  "version": 2
 }

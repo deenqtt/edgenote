@@ -7,15 +7,68 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import { UndoStack } from '../lib/history.js';
 import {
+    PILL_HEIGHT,
+    PILL_WIDTH_DRAG,
+    TAB_RAIL_WIDTH,
+    clamp,
     computeCardRect,
     computeExpandedHeight,
+    computeMinCardHeight,
     computePillRect,
+    computeSnapFromDrag,
+    normalizeEdge,
 } from '../lib/layout.js';
+import {
+    MAX_NOTES,
+    addNote,
+    deleteNote,
+    getActiveNote,
+    hasAnyContent,
+    setActiveNote,
+    updateNoteContent,
+} from '../lib/notes.js';
 
 const HEADER_HEIGHT = 36;
-const EDITOR_VERTICAL_PADDING = 28; // top + bottom padding + slight breathing room
-const MIN_CARD_HEIGHT = 140;
-const RIGHT_MARGIN = 10;
+const EDITOR_VERTICAL_PADDING = 28;
+const BASE_MIN_CARD_HEIGHT = 140;
+const EDGE_MARGIN = 10;
+const DRAG_THRESHOLD_PX = 6;
+
+const THEME_TEXT_COLORS = {
+    dark: {
+        text: '#f3f4f6',
+        cursor: '#e95420',
+        selectionBg: '#e9542061',
+        selectionText: '#ffffff',
+    },
+    light: {
+        text: '#18181b',
+        cursor: '#e95420',
+        selectionBg: '#e954203d',
+        selectionText: '#18181b',
+    },
+};
+
+function parseColor(colorStr) {
+    try {
+        if (typeof Clutter.Color?.from_string === 'function') {
+            const [ok, color] = Clutter.Color.from_string(colorStr);
+            if (ok)
+                return color;
+        }
+    } catch (_err) {
+        // Fallback ignored on older/newer Clutter builds
+    }
+    return null;
+}
+
+function pointInActor(actor, x, y) {
+    if (!actor || !actor.visible)
+        return false;
+    const [ax, ay] = actor.get_transformed_position();
+    const [aw, ah] = actor.get_transformed_size();
+    return x >= ax && x <= ax + aw && y >= ay && y <= ay + ah;
+}
 
 export class EdgeNoteOverlay {
     constructor({ settings, storage, isDark }) {
@@ -26,33 +79,67 @@ export class EdgeNoteOverlay {
         this._isExpanded = false;
         this._isPinned = false;
         this._isHovered = false;
+        this._isDragging = false;
+        this._dragCaptureId = 0;
+        this._dragState = null;
+        this._savingDragSettings = false;
+
         this._grab = null;
         this._capturedEventId = 0;
         this._suppressHistory = false;
+        this._suppressTextSignals = false;
         this._heightIdleId = 0;
+        this._cursorIdleId = 0;
         this._copyTimerId = 0;
         this._chromeMounted = false;
 
-        const initialText = this._storage.load();
-        this._history = new UndoStack(initialText, 100);
+        this._state = this._storage.loadState();
+        this._histories = new Map();
+        this._scrollPositions = new Map();
+        for (const note of this._state.notes)
+            this._histories.set(note.id, new UndoStack(note.content, 100));
 
-        this._buildUI(initialText);
+        this._buildUI();
         this._mountChrome();
+        this._syncEdgeClasses();
+        this._rebuildTabRail();
+        this._loadActiveNoteIntoEditor();
         this._applyTheme();
         this._applyFontSize();
         this._repositionImmediate();
     }
 
-    _buildUI(initialText) {
+    _getEdge() {
+        return normalizeEdge(this._settings.get_string('dock-edge'));
+    }
+
+    _getActiveHistory() {
+        const active = getActiveNote(this._state);
+        if (!this._histories.has(active.id))
+            this._histories.set(active.id, new UndoStack(active.content, 100));
+        return this._histories.get(active.id);
+    }
+
+    _buildUI() {
         this._shell = new St.Widget({
-            style_class: 'edgenote-shell edgenote-shell-collapsed',
+            style_class: 'edgenote-shell',
             layout_manager: new Clutter.BinLayout(),
             reactive: true,
             can_focus: true,
-            clip_to_allocation: true,
+            clip_to_allocation: false,
         });
 
-        // ---- Collapsed Edge Pill Handle ----
+        // ---- Collapsed Edge Pill Handle ("Tompel") ----
+        this._pillShell = new St.BoxLayout({
+            style_class: 'edgenote-pill-shell',
+            vertical: true,
+            x_expand: true,
+            y_expand: true,
+            x_align: Clutter.ActorAlign.FILL,
+            y_align: Clutter.ActorAlign.FILL,
+            reactive: false,
+        });
+
         this._pillHandle = new St.BoxLayout({
             style_class: 'edgenote-pill-handle',
             vertical: true,
@@ -71,20 +158,41 @@ export class EdgeNoteOverlay {
         this._pillDot = new St.Widget({
             style_class: 'edgenote-pill-dot',
             x_align: Clutter.ActorAlign.CENTER,
-            visible: initialText.trim().length > 0,
+            visible: hasAnyContent(this._state),
         });
 
         this._pillHandle.add_child(this._pillBar);
         this._pillHandle.add_child(this._pillDot);
-        this._shell.add_child(this._pillHandle);
+        this._pillShell.add_child(this._pillHandle);
+        this._shell.add_child(this._pillShell);
 
-        // ---- Expanded Floating Card ----
-        this._cardBox = new St.BoxLayout({
-            vertical: true,
+        // ---- Expanded Row: [Tab Rail] + [Floating Card] ----
+        this._expandedRow = new St.BoxLayout({
+            style_class: 'edgenote-expanded-row',
+            vertical: false,
             x_expand: true,
             y_expand: true,
             visible: false,
             opacity: 0,
+        });
+
+        // Outer Vertical Binder Tabs
+        this._tabRail = new St.BoxLayout({
+            style_class: 'edgenote-tab-rail',
+            vertical: true,
+            x_expand: false,
+            y_expand: false,
+            y_align: Clutter.ActorAlign.START,
+            width: TAB_RAIL_WIDTH,
+        });
+
+        // Floating Rounded Card Surface
+        this._cardSurface = new St.BoxLayout({
+            style_class: 'edgenote-card',
+            vertical: true,
+            x_expand: true,
+            y_expand: true,
+            reactive: true,
         });
 
         // Slim Header (36px)
@@ -125,60 +233,99 @@ export class EdgeNoteOverlay {
 
         this._copyBtn = this._makeIconButton('edit-copy-symbolic', 'Salin semua teks', () => this._copyAll());
         this._pinBtn = this._makeIconButton('view-pin-symbolic', 'Pin (tetap melayang)', () => this._togglePin());
-        this._collapseBtn = this._makeIconButton('go-next-symbolic', 'Collapse', () => this.collapse());
+        this._collapseIcon = new St.Icon({
+            icon_name: 'go-next-symbolic',
+            icon_size: 14,
+        });
+        this._collapseBtn = new St.Button({
+            style_class: 'edgenote-icon-btn',
+            accessible_name: 'Collapse',
+            reactive: true,
+            can_focus: false,
+            child: this._collapseIcon,
+        });
+        this._collapseBtn.connect('clicked', () => this.collapse());
 
         actions.add_child(this._copyBtn);
         actions.add_child(this._pinBtn);
         actions.add_child(this._collapseBtn);
         header.add_child(actions);
 
-        this._cardBox.add_child(header);
+        this._cardSurface.add_child(header);
 
-        // Scrollable Multiline Editor
+        // Truly Scrollable Multiline Editor (Clutter.Text inside St.BoxLayout inside St.ScrollView)
         this._scrollView = new St.ScrollView({
             style_class: 'edgenote-scroll',
             x_expand: true,
             y_expand: true,
             hscrollbar_policy: St.PolicyType.NEVER,
             vscrollbar_policy: St.PolicyType.AUTOMATIC,
-            overlay_scrollbars: true,
+            overlay_scrollbars: false,
+            enable_mouse_scrolling: true,
+            reactive: true,
         });
 
-        const editorContainer = new St.BoxLayout({
+        this._editorBox = new St.BoxLayout({
+            style_class: 'edgenote-editor-box',
             vertical: true,
             x_expand: true,
-            y_expand: true,
+            y_expand: false,
+            reactive: true,
         });
 
-        this._entry = new St.Entry({
-            style_class: 'edgenote-entry',
-            can_focus: true,
+        const editorStack = new St.Widget({
+            layout_manager: new Clutter.BinLayout(),
             x_expand: true,
-            y_expand: true,
-            hint_text: 'Tulis catatan cepat...',
-            text: initialText,
         });
 
-        const ct = this._entry.clutter_text;
-        ct.single_line_mode = false;
-        ct.activatable = false;
-        ct.line_wrap = true;
-        ct.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
-        ct.ellipsize = Pango.EllipsizeMode.NONE;
+        this._hintLabel = new St.Label({
+            text: 'Tulis catatan cepat...',
+            style_class: 'edgenote-hint',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.START,
+            reactive: false,
+        });
 
-        editorContainer.add_child(this._entry);
-        this._scrollView.set_child(editorContainer);
-        this._cardBox.add_child(this._scrollView);
+        this._text = new Clutter.Text({
+            editable: true,
+            selectable: true,
+            reactive: true,
+            activatable: false,
+            single_line_mode: false,
+            line_wrap: true,
+            line_wrap_mode: Pango.WrapMode.WORD_CHAR,
+            ellipsize: Pango.EllipsizeMode.NONE,
+            x_expand: true,
+            y_align: Clutter.ActorAlign.START,
+        });
 
-        this._shell.add_child(this._cardBox);
+        editorStack.add_child(this._hintLabel);
+        editorStack.add_child(this._text);
+        this._editorBox.add_child(editorStack);
+        this._scrollView.set_child(this._editorBox);
+        this._cardSurface.add_child(this._scrollView);
+
+        this._expandedRow.add_child(this._tabRail);
+        this._expandedRow.add_child(this._cardSurface);
+        this._shell.add_child(this._expandedRow);
 
         // ---- Signal Wiring ----
         this._shell.connect('enter-event', () => this._onPillEnter());
         this._shell.connect('leave-event', () => this._onPillLeave());
-        this._shell.connect('button-press-event', () => this._onShellButtonPress());
+        this._shell.connect('button-press-event', (_actor, event) => this._onShellButtonPress(event));
 
-        ct.connect('text-changed', () => this._onTextChanged());
-        ct.connect('key-press-event', (_actor, event) => this._onEditorKeyPress(event));
+        this._scrollView.connect('button-press-event', (_actor, event) => this._onScrollAreaClick(event));
+        this._editorBox.connect('button-press-event', (_actor, event) => this._onScrollAreaClick(event));
+
+        this._text.connect('text-changed', () => this._onTextChanged());
+        this._text.connect('key-press-event', (_actor, event) => this._onEditorKeyPress(event));
+        this._text.connect('cursor-changed', () => this._scheduleCursorVisible());
+        this._text.connect('button-press-event', () => {
+            if (this._isExpanded && this._isPinned && !this._grab)
+                this._acquireModal(false);
+            global.stage.set_key_focus(this._text);
+            return Clutter.EVENT_PROPAGATE;
+        });
     }
 
     _makeIconButton(iconName, accessibleName, onClick) {
@@ -229,9 +376,48 @@ export class EdgeNoteOverlay {
             this._shell.remove_style_class_name('edgenote-dark');
             this._shell.add_style_class_name('edgenote-light');
         }
+
+        const palette = this._isDark ? THEME_TEXT_COLORS.dark : THEME_TEXT_COLORS.light;
+        const textColor = parseColor(palette.text);
+        const cursorColor = parseColor(palette.cursor);
+        const selBgColor = parseColor(palette.selectionBg);
+        const selTextColor = parseColor(palette.selectionText);
+
+        if (textColor)
+            this._text.set_color(textColor);
+        if (cursorColor)
+            this._text.set_cursor_color(cursorColor);
+        if (selBgColor)
+            this._text.set_selection_color(selBgColor);
+        if (selTextColor)
+            this._text.set_selected_text_color(selTextColor);
+    }
+
+    _syncEdgeClasses() {
+        const edge = this._getEdge();
+        if (edge === 'left') {
+            this._shell.remove_style_class_name('edgenote-edge-right');
+            this._shell.add_style_class_name('edgenote-edge-left');
+            this._collapseIcon.icon_name = 'go-previous-symbolic';
+            if (this._expandedRow.get_first_child() === this._tabRail) {
+                this._expandedRow.remove_child(this._tabRail);
+                this._expandedRow.add_child(this._tabRail);
+            }
+        } else {
+            this._shell.remove_style_class_name('edgenote-edge-left');
+            this._shell.add_style_class_name('edgenote-edge-right');
+            this._collapseIcon.icon_name = 'go-next-symbolic';
+            if (this._expandedRow.get_first_child() !== this._tabRail) {
+                this._expandedRow.remove_child(this._tabRail);
+                this._expandedRow.insert_child_at_index(this._tabRail, 0);
+            }
+        }
     }
 
     applySettings() {
+        if (this._savingDragSettings)
+            return;
+        this._syncEdgeClasses();
         this._applyFontSize();
         if (this._isExpanded)
             this._updateExpandedSize(true);
@@ -241,7 +427,9 @@ export class EdgeNoteOverlay {
 
     _applyFontSize() {
         const size = this._settings.get_int('font-size');
-        this._entry.set_style(`font-size: ${size}px;`);
+        const fontDesc = Pango.FontDescription.from_string(`Sans ${size}px`);
+        this._text.set_font_description(fontDesc);
+        this._hintLabel.set_style(`font-size: ${size}px;`);
     }
 
     _getMonitor() {
@@ -254,10 +442,9 @@ export class EdgeNoteOverlay {
     }
 
     _measureTextHeight(cardWidth) {
-        const ct = this._entry.clutter_text;
-        const editorWidth = Math.max(180, cardWidth - 32);
-        const [, natHeight] = ct.get_preferred_height(editorWidth);
-        const text = this._entry.get_text() || '';
+        const editorWidth = Math.max(160, cardWidth - 36);
+        const [, natHeight] = this._text.get_preferred_height(editorWidth);
+        const text = this._text.get_text() || '';
         const fontSize = this._settings.get_int('font-size');
         const extraLine = text.endsWith('\n') ? Math.round(fontSize * 1.55) : 0;
         return natHeight + extraLine;
@@ -268,13 +455,15 @@ export class EdgeNoteOverlay {
         const cardWidth = this._settings.get_int('card-width');
         const maxHeightPercent = this._settings.get_int('max-height-percent');
         const topOffsetPercent = this._settings.get_int('top-offset-percent');
+        const edge = this._getEdge();
 
+        const minHeight = computeMinCardHeight(this._state.notes.length, BASE_MIN_CARD_HEIGHT);
         const textHeight = this._measureTextHeight(cardWidth);
         const { height } = computeExpandedHeight({
             textNaturalHeight: textHeight,
             chromeHeight: HEADER_HEIGHT + EDITOR_VERTICAL_PADDING,
             monitorHeight: monitor.height,
-            minHeight: MIN_CARD_HEIGHT,
+            minHeight,
             maxHeightPercent,
         });
 
@@ -283,14 +472,17 @@ export class EdgeNoteOverlay {
             topOffsetPercent,
             cardWidth,
             cardHeight: height,
-            rightMargin: RIGHT_MARGIN,
+            edgeMargin: EDGE_MARGIN,
+            edge,
+            tabRailWidth: TAB_RAIL_WIDTH,
         });
     }
 
     _computeCurrentPillRect(hovered = false) {
         const monitor = this._getMonitor();
         const topOffsetPercent = this._settings.get_int('top-offset-percent');
-        return computePillRect({ monitor, topOffsetPercent, hovered });
+        const edge = this._getEdge();
+        return computePillRect({ monitor, topOffsetPercent, hovered, edge });
     }
 
     _repositionImmediate() {
@@ -306,6 +498,199 @@ export class EdgeNoteOverlay {
         this._repositionImmediate();
     }
 
+    // ---- Multi-Note Tabs ----
+
+    _updateTitleLabel() {
+        if (!this._titleLabel)
+            return;
+        const notes = this._state.notes;
+        const idx = notes.findIndex(n => n.id === this._state.activeId);
+        if (notes.length <= 1)
+            this._titleLabel.set_text('Quick Note');
+        else
+            this._titleLabel.set_text(`Note ${idx + 1}`);
+    }
+
+    _rebuildTabRail() {
+        this._tabRail.destroy_all_children();
+        const notes = this._state.notes;
+        const canDelete = notes.length > 1;
+
+        notes.forEach((note, index) => {
+            const isActive = note.id === this._state.activeId;
+            const tabContainer = new St.BoxLayout({
+                style_class: isActive
+                    ? 'edgenote-tab edgenote-tab-active'
+                    : 'edgenote-tab',
+                vertical: true,
+                x_expand: true,
+                x_align: Clutter.ActorAlign.FILL,
+                reactive: true,
+            });
+
+            const selectBtn = new St.Button({
+                style_class: 'edgenote-tab-select',
+                accessible_name: `Note ${index + 1}`,
+                x_expand: true,
+                y_expand: !isActive || !canDelete,
+                reactive: true,
+                can_focus: false,
+                child: new St.Label({
+                    text: String(index + 1),
+                    style_class: 'edgenote-tab-label',
+                    x_align: Clutter.ActorAlign.CENTER,
+                    y_align: Clutter.ActorAlign.CENTER,
+                }),
+            });
+
+            selectBtn.connect('clicked', () => this._switchToNote(note.id));
+            selectBtn.connect('button-press-event', (_actor, event) => {
+                if (canDelete && event.get_button() === Clutter.BUTTON_MIDDLE) {
+                    this._deleteNoteById(note.id);
+                    return Clutter.EVENT_STOP;
+                }
+                return Clutter.EVENT_PROPAGATE;
+            });
+
+            tabContainer.add_child(selectBtn);
+
+            if (isActive && canDelete) {
+                const closeBtn = new St.Button({
+                    style_class: 'edgenote-tab-close',
+                    accessible_name: `Hapus Note ${index + 1}`,
+                    x_align: Clutter.ActorAlign.CENTER,
+                    reactive: true,
+                    can_focus: false,
+                    child: new St.Icon({
+                        icon_name: 'window-close-symbolic',
+                        icon_size: 10,
+                    }),
+                });
+                closeBtn.connect('clicked', () => this._deleteNoteById(note.id));
+                tabContainer.add_child(closeBtn);
+            }
+
+            this._tabRail.add_child(tabContainer);
+        });
+
+        if (notes.length < MAX_NOTES) {
+            const addBtn = new St.Button({
+                style_class: 'edgenote-tab-add',
+                accessible_name: 'Tambah Note baru',
+                x_expand: true,
+                reactive: true,
+                can_focus: false,
+                child: new St.Icon({
+                    icon_name: 'list-add-symbolic',
+                    icon_size: 13,
+                }),
+            });
+            addBtn.connect('clicked', () => this._addNewNote());
+            this._tabRail.add_child(addBtn);
+        }
+
+        this._updateTitleLabel();
+    }
+
+    _saveCurrentScrollPos() {
+        const vadj = this._scrollView?.vadjustment;
+        if (vadj && this._state?.activeId)
+            this._scrollPositions.set(this._state.activeId, vadj.value);
+    }
+
+    _loadActiveNoteIntoEditor() {
+        const active = getActiveNote(this._state);
+        this._suppressTextSignals = true;
+        try {
+            this._text.set_text(active.content);
+            this._hintLabel.visible = active.content.length === 0;
+        } finally {
+            this._suppressTextSignals = false;
+        }
+        this._updateTitleLabel();
+        this._pillDot.visible = hasAnyContent(this._state);
+
+        const savedScroll = this._scrollPositions.get(active.id) || 0;
+        GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            if (this._scrollView && this._scrollView.vadjustment) {
+                const vadj = this._scrollView.vadjustment;
+                const maxVal = Math.max(0, vadj.upper - vadj.page_size);
+                vadj.set_value(clamp(savedScroll, 0, maxVal));
+            }
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _switchToNote(noteId) {
+        if (noteId === this._state.activeId) {
+            global.stage.set_key_focus(this._text);
+            return;
+        }
+        this._saveCurrentScrollPos();
+        const next = setActiveNote(this._state, noteId);
+        if (next === this._state)
+            return;
+        this._state = next;
+        this._rebuildTabRail();
+        this._loadActiveNoteIntoEditor();
+        this._persistState();
+        if (this._isExpanded) {
+            this._scheduleHeightSync();
+            global.stage.set_key_focus(this._text);
+            this._text.set_cursor_position(-1);
+        }
+    }
+
+    _addNewNote() {
+        if (this._state.notes.length >= MAX_NOTES)
+            return;
+        this._saveCurrentScrollPos();
+        const next = addNote(this._state, MAX_NOTES);
+        if (next === this._state)
+            return;
+        this._state = next;
+        const created = getActiveNote(this._state);
+        this._histories.set(created.id, new UndoStack('', 100));
+        this._scrollPositions.set(created.id, 0);
+        this._rebuildTabRail();
+        this._loadActiveNoteIntoEditor();
+        this._persistState();
+        if (this._isExpanded) {
+            this._scheduleHeightSync();
+            global.stage.set_key_focus(this._text);
+            this._text.set_cursor_position(0);
+        }
+    }
+
+    _deleteNoteById(noteId) {
+        if (this._state.notes.length <= 1)
+            return;
+        const next = deleteNote(this._state, noteId);
+        if (next === this._state)
+            return;
+        this._histories.delete(noteId);
+        this._scrollPositions.delete(noteId);
+        this._state = next;
+        this._rebuildTabRail();
+        this._loadActiveNoteIntoEditor();
+        this._persistState();
+        if (this._isExpanded) {
+            this._scheduleHeightSync();
+            global.stage.set_key_focus(this._text);
+            this._text.set_cursor_position(-1);
+        }
+    }
+
+    _persistState() {
+        this._saveDot?.add_style_class_name('edgenote-save-dot-saving');
+        this._storage.scheduleSaveState(this._state, () => {
+            if (this._saveDot)
+                this._saveDot.remove_style_class_name('edgenote-save-dot-saving');
+        });
+    }
+
+    // ---- Expand / Collapse ----
+
     toggle() {
         if (this._isExpanded)
             this.collapse();
@@ -315,33 +700,31 @@ export class EdgeNoteOverlay {
 
     expand() {
         if (this._isExpanded) {
-            this._acquireModal();
+            this._acquireModal(false);
             return;
         }
 
+        this._cancelPillDrag();
         this._isExpanded = true;
         this._isHovered = false;
         this._pillBar.remove_style_class_name('edgenote-pill-bar-hover');
 
         this._shell.remove_all_transitions();
-        this._pillHandle.remove_all_transitions();
-        this._cardBox.remove_all_transitions();
+        this._pillShell.remove_all_transitions();
+        this._expandedRow.remove_all_transitions();
 
-        this._shell.remove_style_class_name('edgenote-shell-collapsed');
-        this._shell.add_style_class_name('edgenote-shell-expanded');
-
-        this._pillHandle.ease({
+        this._pillShell.ease({
             opacity: 0,
-            duration: 100,
+            duration: 90,
             mode: Clutter.AnimationMode.EASE_OUT_QUAD,
             onComplete: () => {
                 if (this._isExpanded)
-                    this._pillHandle.hide();
+                    this._pillShell.hide();
             },
         });
 
-        this._cardBox.opacity = 0;
-        this._cardBox.show();
+        this._expandedRow.opacity = 0;
+        this._expandedRow.show();
 
         const target = this._computeCurrentCardRect();
         this._shell.ease({
@@ -349,7 +732,7 @@ export class EdgeNoteOverlay {
             y: target.y,
             width: target.width,
             height: target.height,
-            duration: 260,
+            duration: 240,
             mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
             onComplete: () => {
                 if (this._isExpanded)
@@ -357,35 +740,36 @@ export class EdgeNoteOverlay {
             },
         });
 
-        this._cardBox.ease({
+        this._expandedRow.ease({
             opacity: 255,
             duration: 180,
-            delay: 70,
+            delay: 60,
             mode: Clutter.AnimationMode.EASE_OUT_QUAD,
         });
 
-        this._acquireModal();
+        this._acquireModal(true);
     }
 
     collapse() {
         if (!this._isExpanded)
             return;
 
+        this._saveCurrentScrollPos();
         this._isExpanded = false;
         this._isHovered = false;
         this._releaseModal();
 
         this._shell.remove_all_transitions();
-        this._pillHandle.remove_all_transitions();
-        this._cardBox.remove_all_transitions();
+        this._pillShell.remove_all_transitions();
+        this._expandedRow.remove_all_transitions();
 
-        this._cardBox.ease({
+        this._expandedRow.ease({
             opacity: 0,
             duration: 90,
             mode: Clutter.AnimationMode.EASE_OUT_QUAD,
             onComplete: () => {
                 if (!this._isExpanded)
-                    this._cardBox.hide();
+                    this._expandedRow.hide();
             },
         });
 
@@ -400,11 +784,9 @@ export class EdgeNoteOverlay {
             onComplete: () => {
                 if (this._isExpanded)
                     return;
-                this._shell.remove_style_class_name('edgenote-shell-expanded');
-                this._shell.add_style_class_name('edgenote-shell-collapsed');
-                this._pillHandle.opacity = 0;
-                this._pillHandle.show();
-                this._pillHandle.ease({
+                this._pillShell.opacity = 0;
+                this._pillShell.show();
+                this._pillShell.ease({
                     opacity: 255,
                     duration: 110,
                     mode: Clutter.AnimationMode.EASE_OUT_QUAD,
@@ -413,7 +795,7 @@ export class EdgeNoteOverlay {
         });
     }
 
-    _acquireModal() {
+    _acquireModal(moveCursorToEnd = true) {
         if (!this._grab) {
             try {
                 const grab = Main.pushModal(this._shell, {
@@ -433,9 +815,9 @@ export class EdgeNoteOverlay {
             }
         }
 
-        const ct = this._entry.clutter_text;
-        global.stage.set_key_focus(ct);
-        ct.set_cursor_position(-1);
+        global.stage.set_key_focus(this._text);
+        if (moveCursorToEnd)
+            this._text.set_cursor_position(-1);
     }
 
     _releaseModal() {
@@ -457,11 +839,10 @@ export class EdgeNoteOverlay {
         const type = event.type();
         if (type === Clutter.EventType.BUTTON_PRESS) {
             const [evX, evY] = event.get_coords();
-            const [sx, sy] = this._shell.get_transformed_position();
-            const [sw, sh] = this._shell.get_transformed_size();
-            const inside = evX >= sx && evX <= sx + sw && evY >= sy && evY <= sy + sh;
+            const insideCard = pointInActor(this._cardSurface, evX, evY);
+            const insideTabs = pointInActor(this._tabRail, evX, evY);
 
-            if (!inside) {
+            if (!insideCard && !insideTabs) {
                 if (this._isPinned)
                     this._releaseModal();
                 else
@@ -472,8 +853,10 @@ export class EdgeNoteOverlay {
         return Clutter.EVENT_PROPAGATE;
     }
 
+    // ---- Collapsed Pill Hover & Dragging ----
+
     _onPillEnter() {
-        if (this._isExpanded)
+        if (this._isExpanded || this._isDragging)
             return Clutter.EVENT_PROPAGATE;
 
         this._isHovered = true;
@@ -490,7 +873,7 @@ export class EdgeNoteOverlay {
     }
 
     _onPillLeave() {
-        if (this._isExpanded)
+        if (this._isExpanded || this._isDragging)
             return Clutter.EVENT_PROPAGATE;
 
         this._isHovered = false;
@@ -506,17 +889,173 @@ export class EdgeNoteOverlay {
         return Clutter.EVENT_PROPAGATE;
     }
 
-    _onShellButtonPress() {
+    _onShellButtonPress(event) {
         if (!this._isExpanded) {
-            this.expand();
-            return Clutter.EVENT_STOP;
+            if (event.get_button() === Clutter.BUTTON_PRIMARY) {
+                this._beginPillDrag(event);
+                return Clutter.EVENT_STOP;
+            }
+            return Clutter.EVENT_PROPAGATE;
         }
 
         // In pinned mode after focusing another app, clicking the card re-enters edit focus
-        if (this._isPinned && !this._grab)
-            this._acquireModal();
+        if (this._isPinned && !this._grab) {
+            const [evX, evY] = event.get_coords();
+            if (pointInActor(this._cardSurface, evX, evY) || pointInActor(this._tabRail, evX, evY))
+                this._acquireModal(false);
+        }
 
         return Clutter.EVENT_PROPAGATE;
+    }
+
+    _beginPillDrag(event) {
+        this._cancelPillDrag();
+        const [startX, startY] = event.get_coords();
+        this._dragState = {
+            startX,
+            startY,
+            moved: false,
+        };
+
+        this._dragCaptureId = global.stage.connect('captured-event', (_stage, ev) => {
+            return this._onPillDragEvent(ev);
+        });
+    }
+
+    _onPillDragEvent(event) {
+        if (!this._dragState)
+            return Clutter.EVENT_PROPAGATE;
+
+        const type = event.type();
+        if (type === Clutter.EventType.MOTION) {
+            const [evX, evY] = event.get_coords();
+            const dx = evX - this._dragState.startX;
+            const dy = evY - this._dragState.startY;
+
+            if (!this._dragState.moved && Math.hypot(dx, dy) >= DRAG_THRESHOLD_PX) {
+                this._dragState.moved = true;
+                this._isDragging = true;
+                this._shell.remove_all_transitions();
+                this._pillShell.add_style_class_name('edgenote-pill-dragging');
+                this._pillBar.add_style_class_name('edgenote-pill-bar-hover');
+                this._shell.set_size(PILL_WIDTH_DRAG, PILL_HEIGHT);
+            }
+
+            if (this._dragState.moved) {
+                const monitor = this._getMonitor();
+                const nx = clamp(evX - PILL_WIDTH_DRAG / 2, monitor.x, monitor.x + monitor.width - PILL_WIDTH_DRAG);
+                const ny = clamp(evY - PILL_HEIGHT / 2, monitor.y + 36, monitor.y + monitor.height - PILL_HEIGHT - 16);
+                this._shell.set_position(nx, ny);
+                return Clutter.EVENT_STOP;
+            }
+            return Clutter.EVENT_PROPAGATE;
+        }
+
+        if (type === Clutter.EventType.BUTTON_RELEASE) {
+            const [evX, evY] = event.get_coords();
+            const moved = this._dragState.moved;
+            this._cancelPillDrag();
+
+            if (!moved) {
+                this.expand();
+            } else {
+                const monitor = this._getMonitor();
+                const { edge, topOffsetPercent } = computeSnapFromDrag({
+                    monitor,
+                    pointerX: evX,
+                    pointerY: evY,
+                    pillHeight: PILL_HEIGHT,
+                });
+
+                this._savingDragSettings = true;
+                try {
+                    if (this._settings.get_string('dock-edge') !== edge)
+                        this._settings.set_string('dock-edge', edge);
+                    if (this._settings.get_int('top-offset-percent') !== topOffsetPercent)
+                        this._settings.set_int('top-offset-percent', topOffsetPercent);
+                } finally {
+                    this._savingDragSettings = false;
+                }
+
+                this._syncEdgeClasses();
+                this._isHovered = false;
+                this._pillBar.remove_style_class_name('edgenote-pill-bar-hover');
+
+                const target = this._computeCurrentPillRect(false);
+                this._shell.remove_all_transitions();
+                this._shell.ease({
+                    x: target.x,
+                    y: target.y,
+                    width: target.width,
+                    height: target.height,
+                    duration: 180,
+                    mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
+                });
+            }
+            return Clutter.EVENT_STOP;
+        }
+
+        return Clutter.EVENT_PROPAGATE;
+    }
+
+    _cancelPillDrag() {
+        if (this._dragCaptureId !== 0) {
+            global.stage.disconnect(this._dragCaptureId);
+            this._dragCaptureId = 0;
+        }
+        this._dragState = null;
+        if (this._isDragging) {
+            this._isDragging = false;
+            this._pillShell?.remove_style_class_name('edgenote-pill-dragging');
+        }
+    }
+
+    // ---- Editor Interaction, Clipboard & Scroll Tracking ----
+
+    _onScrollAreaClick(event) {
+        const source = event.get_source();
+        if (source === this._scrollView || source === this._editorBox) {
+            if (this._isExpanded && this._isPinned && !this._grab)
+                this._acquireModal(false);
+            global.stage.set_key_focus(this._text);
+            this._text.set_cursor_position(-1);
+        }
+        return Clutter.EVENT_PROPAGATE;
+    }
+
+    _scheduleCursorVisible() {
+        if (this._cursorIdleId !== 0)
+            return;
+        this._cursorIdleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._cursorIdleId = 0;
+            this._ensureCursorVisible();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _ensureCursorVisible() {
+        if (!this._isExpanded || !this._text || !this._scrollView)
+            return;
+        const vadj = this._scrollView.vadjustment;
+        if (!vadj || vadj.upper <= vadj.page_size)
+            return;
+
+        const pos = this._text.get_cursor_position();
+        const [ok, _cx, cy, lineH] = this._text.position_to_coords(pos);
+        if (!ok)
+            return;
+
+        // Account for top padding of _editorBox (~10px)
+        const caretTop = cy + 10;
+        const caretBottom = caretTop + Math.max(16, lineH);
+        const viewTop = vadj.value;
+        const viewBottom = viewTop + vadj.page_size;
+        const maxVal = Math.max(0, vadj.upper - vadj.page_size);
+
+        if (caretTop < viewTop + 6)
+            vadj.set_value(clamp(caretTop - 10, 0, maxVal));
+        else if (caretBottom > viewBottom - 6)
+            vadj.set_value(clamp(caretBottom - vadj.page_size + 14, 0, maxVal));
     }
 
     _onEditorKeyPress(event) {
@@ -534,24 +1073,94 @@ export class EdgeNoteOverlay {
         }
 
         if (symbol === Clutter.KEY_Tab && !ctrl) {
-            const ct = this._entry.clutter_text;
-            ct.delete_selection();
-            ct.insert_text('  ', ct.get_cursor_position());
+            this._text.delete_selection();
+            this._text.insert_text('  ', this._text.get_cursor_position());
             return Clutter.EVENT_STOP;
         }
 
-        if (ctrl && (symbol === Clutter.KEY_z || symbol === Clutter.KEY_Z)) {
-            const next = shift ? this._history.redo() : this._history.undo();
-            if (next !== null)
-                this._applyHistorySnapshot(next);
-            return Clutter.EVENT_STOP;
+        // Scroll with PageUp / PageDown
+        if (symbol === Clutter.KEY_Page_Up || symbol === Clutter.KEY_Page_Down) {
+            const vadj = this._scrollView.vadjustment;
+            if (vadj && vadj.upper > vadj.page_size) {
+                const delta = Math.round(vadj.page_size * 0.85) * (symbol === Clutter.KEY_Page_Down ? 1 : -1);
+                const maxVal = Math.max(0, vadj.upper - vadj.page_size);
+                vadj.set_value(clamp(vadj.value + delta, 0, maxVal));
+                return Clutter.EVENT_STOP;
+            }
         }
 
-        if (ctrl && (symbol === Clutter.KEY_y || symbol === Clutter.KEY_Y)) {
-            const next = this._history.redo();
-            if (next !== null)
-                this._applyHistorySnapshot(next);
-            return Clutter.EVENT_STOP;
+        if (ctrl) {
+            // Select all
+            if (symbol === Clutter.KEY_a || symbol === Clutter.KEY_A) {
+                this._text.set_selection(0, -1);
+                return Clutter.EVENT_STOP;
+            }
+
+            // Copy selection
+            if (symbol === Clutter.KEY_c || symbol === Clutter.KEY_C) {
+                const sel = this._text.get_selection();
+                if (sel && sel.length > 0)
+                    St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, sel);
+                return Clutter.EVENT_STOP;
+            }
+
+            // Cut selection
+            if (symbol === Clutter.KEY_x || symbol === Clutter.KEY_X) {
+                const sel = this._text.get_selection();
+                if (sel && sel.length > 0) {
+                    St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, sel);
+                    this._text.delete_selection();
+                }
+                return Clutter.EVENT_STOP;
+            }
+
+            // Paste clipboard
+            if (symbol === Clutter.KEY_v || symbol === Clutter.KEY_V) {
+                St.Clipboard.get_default().get_text(St.ClipboardType.CLIPBOARD, (_cb, clipText) => {
+                    if (!clipText || !this._text)
+                        return;
+                    this._text.delete_selection();
+                    this._text.insert_text(clipText, this._text.get_cursor_position());
+                    this._scheduleCursorVisible();
+                });
+                return Clutter.EVENT_STOP;
+            }
+
+            // Undo / Redo (per-note)
+            if (symbol === Clutter.KEY_z || symbol === Clutter.KEY_Z) {
+                const history = this._getActiveHistory();
+                const next = shift ? history.redo() : history.undo();
+                if (next !== null)
+                    this._applyHistorySnapshot(next);
+                return Clutter.EVENT_STOP;
+            }
+
+            if (symbol === Clutter.KEY_y || symbol === Clutter.KEY_Y) {
+                const history = this._getActiveHistory();
+                const next = history.redo();
+                if (next !== null)
+                    this._applyHistorySnapshot(next);
+                return Clutter.EVENT_STOP;
+            }
+
+            // Multi-note tab shortcuts
+            if (symbol === Clutter.KEY_t || symbol === Clutter.KEY_T || symbol === Clutter.KEY_n || symbol === Clutter.KEY_N) {
+                this._addNewNote();
+                return Clutter.EVENT_STOP;
+            }
+
+            if (symbol === Clutter.KEY_w || symbol === Clutter.KEY_W) {
+                if (this._state.notes.length > 1)
+                    this._deleteNoteById(this._state.activeId);
+                return Clutter.EVENT_STOP;
+            }
+
+            if (symbol >= Clutter.KEY_1 && symbol <= Clutter.KEY_9) {
+                const targetIndex = symbol - Clutter.KEY_1;
+                if (targetIndex < this._state.notes.length)
+                    this._switchToNote(this._state.notes[targetIndex].id);
+                return Clutter.EVENT_STOP;
+            }
         }
 
         return Clutter.EVENT_PROPAGATE;
@@ -560,28 +1169,31 @@ export class EdgeNoteOverlay {
     _applyHistorySnapshot(text) {
         this._suppressHistory = true;
         try {
-            this._entry.set_text(text);
-            this._entry.clutter_text.set_cursor_position(-1);
+            this._text.set_text(text);
+            this._text.set_cursor_position(-1);
         } finally {
             this._suppressHistory = false;
         }
     }
 
     _onTextChanged() {
-        const text = this._entry.get_text() || '';
+        if (this._suppressTextSignals)
+            return;
+
+        const text = this._text.get_text() || '';
+        this._hintLabel.visible = text.length === 0;
+
         if (!this._suppressHistory)
-            this._history.push(text);
+            this._getActiveHistory().push(text);
 
-        this._pillDot.visible = text.trim().length > 0;
+        this._state = updateNoteContent(this._state, this._state.activeId, text);
+        this._pillDot.visible = hasAnyContent(this._state);
+        this._persistState();
 
-        this._saveDot.add_style_class_name('edgenote-save-dot-saving');
-        this._storage.scheduleSave(text, () => {
-            if (this._saveDot)
-                this._saveDot.remove_style_class_name('edgenote-save-dot-saving');
-        });
-
-        if (this._isExpanded)
+        if (this._isExpanded) {
             this._scheduleHeightSync();
+            this._scheduleCursorVisible();
+        }
     }
 
     _scheduleHeightSync() {
@@ -599,9 +1211,10 @@ export class EdgeNoteOverlay {
         const target = this._computeCurrentCardRect();
         const deltaH = Math.abs(this._shell.height - target.height);
         const deltaW = Math.abs(this._shell.width - target.width);
+        const deltaX = Math.abs(this._shell.x - target.x);
         const deltaY = Math.abs(this._shell.y - target.y);
 
-        if (deltaH < 2 && deltaW < 2 && deltaY < 2)
+        if (deltaH < 2 && deltaW < 2 && deltaX < 2 && deltaY < 2)
             return;
 
         if (animate) {
@@ -612,10 +1225,12 @@ export class EdgeNoteOverlay {
                 height: target.height,
                 duration: 130,
                 mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+                onComplete: () => this._scheduleCursorVisible(),
             });
         } else {
             this._shell.set_position(target.x, target.y);
             this._shell.set_size(target.width, target.height);
+            this._scheduleCursorVisible();
         }
     }
 
@@ -628,7 +1243,7 @@ export class EdgeNoteOverlay {
     }
 
     _copyAll() {
-        const text = this._entry.get_text() || '';
+        const text = this._text.get_text() || '';
         St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, text);
 
         this._titleLabel.set_text('Disalin!');
@@ -638,16 +1253,21 @@ export class EdgeNoteOverlay {
         }
         this._copyTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1100, () => {
             this._copyTimerId = 0;
-            if (this._titleLabel)
-                this._titleLabel.set_text('Quick Note');
+            this._updateTitleLabel();
             return GLib.SOURCE_REMOVE;
         });
     }
 
     destroy() {
+        this._cancelPillDrag();
+
         if (this._heightIdleId !== 0) {
             GLib.source_remove(this._heightIdleId);
             this._heightIdleId = 0;
+        }
+        if (this._cursorIdleId !== 0) {
+            GLib.source_remove(this._cursorIdleId);
+            this._cursorIdleId = 0;
         }
         if (this._copyTimerId !== 0) {
             GLib.source_remove(this._copyTimerId);
@@ -666,6 +1286,12 @@ export class EdgeNoteOverlay {
         }
         this._saveDot = null;
         this._titleLabel = null;
-        this._entry = null;
+        this._text = null;
+        this._hintLabel = null;
+        this._scrollView = null;
+        this._editorBox = null;
+        this._tabRail = null;
+        this._cardSurface = null;
+        this._pillShell = null;
     }
 }

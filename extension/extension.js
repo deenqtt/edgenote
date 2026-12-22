@@ -31,7 +31,7 @@ export default class EdgeNoteExtension extends Extension {
             this._overlay?.setDarkTheme(this._detectDarkTheme());
         });
 
-        for (const key of ['card-width', 'top-offset-percent', 'max-height-percent', 'font-size']) {
+        for (const key of ['dock-edge', 'card-width', 'top-offset-percent', 'max-height-percent', 'font-size']) {
             this._connect(this._settings, `changed::${key}`, () => {
                 this._overlay?.applySettings();
             });

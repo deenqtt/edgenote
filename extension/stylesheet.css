@@ -1,42 +1,134 @@
 /* ==========================================================================
- * EdgeNote — Native GNOME Shell 46 Floating Scratchpad Stylesheet
- * Tokens match edgenote-design.figcraft (Dark & Light auto-synced to GNOME)
+ * EdgeNote — Native GNOME Shell 46 Floating Scratchpad Stylesheet (v2)
+ * Supports Dark/Light auto-sync, Left/Right edge docking, draggable pill,
+ * protruding vertical binder tabs, and smooth scrollable multiline editor.
  * ========================================================================== */
 
 .edgenote-shell {
-    overflow: hidden;
-    transition-duration: 160ms;
+    background-color: transparent;
 }
 
-/* Collapsed Right-Edge Pill */
-.edgenote-shell-collapsed {
+/* ---------------- Collapsed Edge Pill ("Tompel") ---------------- */
+
+.edgenote-pill-shell {
+    transition-duration: 140ms;
+}
+
+.edgenote-edge-right .edgenote-pill-shell {
+    border-radius: 10px 0 0 10px;
+}
+
+.edgenote-edge-left .edgenote-pill-shell {
+    border-radius: 0 10px 10px 0;
+}
+
+.edgenote-pill-shell.edgenote-pill-dragging {
+    border-radius: 11px !important;
+    border-width: 1.5px !important;
+    border-color: #e95420 !important;
+}
+
+.edgenote-pill-handle {
+    spacing: 5px;
+}
+
+.edgenote-pill-bar {
+    width: 3px;
+    height: 20px;
+    border-radius: 2px;
+    transition-duration: 140ms;
+}
+
+.edgenote-pill-bar-hover {
+    height: 26px;
+}
+
+.edgenote-pill-dot {
+    width: 4px;
+    height: 4px;
+    border-radius: 99px;
+    background-color: #e95420;
+}
+
+/* ---------------- Expanded Floating Card & Side Tab Rail ---------------- */
+
+.edgenote-expanded-row {
+    spacing: 0;
+}
+
+.edgenote-card {
+    border-radius: 16px;
+}
+
+.edgenote-tab-rail {
+    padding-top: 14px;
+    spacing: 5px;
+}
+
+.edgenote-tab {
+    min-width: 32px;
+    padding: 3px 0;
+    spacing: 2px;
+    transition-duration: 130ms;
+}
+
+.edgenote-edge-right .edgenote-tab,
+.edgenote-edge-right .edgenote-tab-add {
     border-radius: 10px 0 0 10px;
     border-right-width: 0;
 }
 
-/* Expanded Floating Rounded Card */
-.edgenote-shell-expanded {
-    border-radius: 16px;
+.edgenote-edge-left .edgenote-tab,
+.edgenote-edge-left .edgenote-tab-add {
+    border-radius: 0 10px 10px 0;
+    border-left-width: 0;
+}
+
+.edgenote-tab-select {
+    min-height: 24px;
+    padding: 2px 4px;
+}
+
+.edgenote-tab-label {
+    font-size: 11.5px;
+    font-weight: 700;
+}
+
+.edgenote-tab-close {
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    padding: 2px;
+    margin-bottom: 2px;
+    transition-duration: 110ms;
+}
+
+.edgenote-tab-add {
+    min-width: 32px;
+    min-height: 28px;
+    padding: 4px;
+    transition-duration: 130ms;
 }
 
 /* ---------------- Dark Theme (GNOME prefer-dark) ---------------- */
 
-.edgenote-dark.edgenote-shell-collapsed {
+.edgenote-dark .edgenote-pill-shell {
     background-color: rgba(35, 37, 44, 0.90);
     border: 1px solid rgba(255, 255, 255, 0.16);
-    border-right-width: 0;
     box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
 }
 
-.edgenote-dark.edgenote-shell-collapsed:hover {
-    background-color: rgba(50, 52, 61, 0.96);
-    border-color: rgba(255, 255, 255, 0.24);
+.edgenote-dark.edgenote-edge-right .edgenote-pill-shell {
+    border-right-width: 0;
 }
 
-.edgenote-dark.edgenote-shell-expanded {
-    background-color: rgba(35, 36, 42, 0.95);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+.edgenote-dark.edgenote-edge-left .edgenote-pill-shell {
+    border-left-width: 0;
+}
+
+.edgenote-dark .edgenote-pill-shell:hover {
+    background-color: rgba(50, 52, 61, 0.96);
+    border-color: rgba(255, 255, 255, 0.24);
 }
 
 .edgenote-dark .edgenote-pill-bar {
@@ -45,6 +137,57 @@
 
 .edgenote-dark .edgenote-pill-bar-hover {
     background-color: #e95420;
+}
+
+.edgenote-dark .edgenote-card {
+    background-color: rgba(35, 36, 42, 0.96);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+}
+
+.edgenote-dark .edgenote-tab {
+    background-color: rgba(28, 30, 36, 0.86);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    box-shadow: -3px 4px 12px rgba(0, 0, 0, 0.28);
+}
+
+.edgenote-dark .edgenote-tab:hover {
+    background-color: rgba(44, 46, 55, 0.94);
+    border-color: rgba(255, 255, 255, 0.18);
+}
+
+.edgenote-dark .edgenote-tab-active {
+    background-color: rgba(39, 41, 48, 0.98);
+    border-color: rgba(233, 84, 32, 0.55);
+}
+
+.edgenote-dark .edgenote-tab-label {
+    color: #9ca3af;
+}
+
+.edgenote-dark .edgenote-tab-active .edgenote-tab-label {
+    color: #ff7849;
+}
+
+.edgenote-dark .edgenote-tab-close {
+    color: #9ca3af;
+}
+
+.edgenote-dark .edgenote-tab-close:hover {
+    background-color: rgba(239, 68, 68, 0.24);
+    color: #fca5a5;
+}
+
+.edgenote-dark .edgenote-tab-add {
+    background-color: rgba(28, 30, 36, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    color: #9ca3af;
+}
+
+.edgenote-dark .edgenote-tab-add:hover {
+    background-color: rgba(233, 84, 32, 0.22);
+    border-color: rgba(233, 84, 32, 0.45);
+    color: #ff9470;
 }
 
 .edgenote-dark .edgenote-header {
@@ -75,15 +218,8 @@
     color: #ff9470;
 }
 
-.edgenote-dark .edgenote-entry {
-    color: #f3f4f6;
-    caret-color: #e95420;
-    selection-background-color: rgba(233, 84, 32, 0.38);
-    selected-color: #ffffff;
-}
-
-.edgenote-dark .edgenote-entry StLabel.hint-text {
-    color: rgba(156, 163, 175, 0.62);
+.edgenote-dark .edgenote-hint {
+    color: rgba(156, 163, 175, 0.56);
 }
 
 .edgenote-dark .edgenote-save-dot {
@@ -92,22 +228,23 @@
 
 /* ---------------- Light Theme (GNOME default / prefer-light) ---------------- */
 
-.edgenote-light.edgenote-shell-collapsed {
-    background-color: rgba(248, 250, 252, 0.92);
+.edgenote-light .edgenote-pill-shell {
+    background-color: rgba(248, 250, 252, 0.94);
     border: 1px solid rgba(15, 23, 42, 0.14);
-    border-right-width: 0;
     box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14);
 }
 
-.edgenote-light.edgenote-shell-collapsed:hover {
-    background-color: rgba(255, 255, 255, 0.98);
-    border-color: rgba(15, 23, 42, 0.22);
+.edgenote-light.edgenote-edge-right .edgenote-pill-shell {
+    border-right-width: 0;
 }
 
-.edgenote-light.edgenote-shell-expanded {
-    background-color: rgba(255, 255, 255, 0.97);
-    border: 1px solid rgba(15, 23, 42, 0.12);
-    box-shadow: 0 14px 36px rgba(15, 23, 42, 0.18);
+.edgenote-light.edgenote-edge-left .edgenote-pill-shell {
+    border-left-width: 0;
+}
+
+.edgenote-light .edgenote-pill-shell:hover {
+    background-color: rgba(255, 255, 255, 0.98);
+    border-color: rgba(15, 23, 42, 0.22);
 }
 
 .edgenote-light .edgenote-pill-bar {
@@ -116,6 +253,57 @@
 
 .edgenote-light .edgenote-pill-bar-hover {
     background-color: #e95420;
+}
+
+.edgenote-light .edgenote-card {
+    background-color: rgba(255, 255, 255, 0.97);
+    border: 1px solid rgba(15, 23, 42, 0.12);
+    box-shadow: 0 14px 36px rgba(15, 23, 42, 0.18);
+}
+
+.edgenote-light .edgenote-tab {
+    background-color: rgba(241, 245, 249, 0.90);
+    border: 1px solid rgba(15, 23, 42, 0.11);
+    box-shadow: -2px 4px 10px rgba(15, 23, 42, 0.10);
+}
+
+.edgenote-light .edgenote-tab:hover {
+    background-color: rgba(255, 255, 255, 0.98);
+    border-color: rgba(15, 23, 42, 0.20);
+}
+
+.edgenote-light .edgenote-tab-active {
+    background-color: rgba(255, 255, 255, 0.99);
+    border-color: rgba(233, 84, 32, 0.55);
+}
+
+.edgenote-light .edgenote-tab-label {
+    color: #64748b;
+}
+
+.edgenote-light .edgenote-tab-active .edgenote-tab-label {
+    color: #e95420;
+}
+
+.edgenote-light .edgenote-tab-close {
+    color: #64748b;
+}
+
+.edgenote-light .edgenote-tab-close:hover {
+    background-color: rgba(239, 68, 68, 0.16);
+    color: #dc2626;
+}
+
+.edgenote-light .edgenote-tab-add {
+    background-color: rgba(241, 245, 249, 0.85);
+    border: 1px solid rgba(15, 23, 42, 0.11);
+    color: #64748b;
+}
+
+.edgenote-light .edgenote-tab-add:hover {
+    background-color: rgba(233, 84, 32, 0.14);
+    border-color: rgba(233, 84, 32, 0.42);
+    color: #e95420;
 }
 
 .edgenote-light .edgenote-header {
@@ -146,14 +334,7 @@
     color: #d94612;
 }
 
-.edgenote-light .edgenote-entry {
-    color: #18181b;
-    caret-color: #e95420;
-    selection-background-color: rgba(233, 84, 32, 0.24);
-    selected-color: #18181b;
-}
-
-.edgenote-light .edgenote-entry StLabel.hint-text {
+.edgenote-light .edgenote-hint {
     color: rgba(100, 116, 139, 0.65);
 }
 
@@ -161,29 +342,7 @@
     background-color: #16a34a;
 }
 
-/* ---------------- Shared Layout & Micro-Components ---------------- */
-
-.edgenote-pill-handle {
-    spacing: 5px;
-}
-
-.edgenote-pill-bar {
-    width: 3px;
-    height: 20px;
-    border-radius: 2px;
-    transition-duration: 140ms;
-}
-
-.edgenote-pill-bar-hover {
-    height: 26px;
-}
-
-.edgenote-pill-dot {
-    width: 4px;
-    height: 4px;
-    border-radius: 99px;
-    background-color: #e95420;
-}
+/* ---------------- Header, Editor & Scrollbar ---------------- */
 
 .edgenote-header {
     height: 36px;
@@ -222,34 +381,29 @@
 }
 
 .edgenote-scroll {
-    padding: 10px 14px 12px 14px;
-}
-
-.edgenote-entry {
-    background-color: transparent;
-    border: none;
-    box-shadow: none;
     padding: 0;
-    margin: 0;
-    font-weight: 400;
 }
 
-.edgenote-entry:focus {
-    background-color: transparent;
-    border: none;
-    box-shadow: none;
+.edgenote-editor-box {
+    padding: 10px 10px 14px 14px;
 }
 
 .edgenote-scroll StScrollBar {
-    padding: 2px;
+    padding: 4px 3px 4px 1px;
+    min-width: 10px;
+}
+
+.edgenote-scroll StScrollBar StBin#trough {
+    background-color: transparent;
 }
 
 .edgenote-scroll StScrollBar StButton#vhandle {
-    background-color: rgba(148, 163, 184, 0.35);
+    background-color: rgba(148, 163, 184, 0.40);
     border-radius: 99px;
-    min-width: 4px;
+    min-width: 5px;
 }
 
-.edgenote-scroll StScrollBar StButton#vhandle:hover {
-    background-color: rgba(148, 163, 184, 0.58);
+.edgenote-scroll StScrollBar StButton#vhandle:hover,
+.edgenote-scroll StScrollBar StButton#vhandle:active {
+    background-color: rgba(233, 84, 32, 0.72);
 }
