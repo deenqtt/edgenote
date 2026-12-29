@@ -9,12 +9,13 @@ use edgenote_core::history::{UndoStack, DEFAULT_MAX_HISTORY};
 use edgenote_core::layout::{
     compute_card_rect, compute_expanded_height, compute_min_card_height, compute_pill_rect,
     compute_snap_from_drag, find_monitor_index_at_point, DockEdge, ExpandedHeight, MonitorRect,
-    Rect, SnapResult, TAB_RAIL_WIDTH,
+    Rect, SnapResult, PILL_HEIGHT, PILL_WINDOW_HEIGHT, PILL_WINDOW_WIDTH, TAB_RAIL_WIDTH,
 };
 use edgenote_core::notes::{NoteItem, NotesState, MAX_NOTES};
 use edgenote_core::settings::{AppSettings, ThemePreference};
 use edgenote_core::storage::{FileStore, StorageError};
 use iced::widget::text_editor;
+use iced::{window, Point, Size};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -72,6 +73,66 @@ pub enum PillReleaseOutcome {
     Expanded,
     /// Pointer dragged at least [`DRAG_THRESHOLD_PX`], so the pill snapped to an edge.
     Snapped(SnapResult),
+}
+
+/// Application messages dispatched between EdgeNote Desktop UI views and the `iced` runtime.
+#[derive(Debug, Clone)]
+pub enum Message {
+    // Window & system lifecycle
+    WindowOpened {
+        id: window::Id,
+        position: Option<Point>,
+    },
+    WindowMoved(Point),
+    WindowFocused,
+    WindowUnfocused,
+    WindowCloseRequested(window::Id),
+    MonitorSizeDetected(Option<Size>),
+    SystemThemeMode(iced::theme::Mode),
+    NativeChromeApplied,
+
+    // Collapsed pill pointer interactions
+    PillHoverChanged(bool),
+    PillPress,
+    CursorMoved(Point),
+    MouseLeftReleased,
+
+    // Card header & note actions
+    TogglePin,
+    CopyAll,
+    ClearCopyFeedback(u64),
+    ToggleSettings,
+    CloseSettings,
+    Collapse,
+    ToggleExpanded,
+
+    // Protruding side tab rail
+    SelectTab(String),
+    SelectTabIndex(usize),
+    AddTab,
+    DeleteTab(String),
+    DeleteActiveTab,
+
+    // Editor & independent Undo/Redo history
+    EditorAction(text_editor::Action),
+    InsertIndent,
+    Undo,
+    Redo,
+
+    // Persistence debounce
+    DebounceFlush(u64),
+
+    // Keyboard shortcuts
+    EscapePressed,
+
+    // Inline Settings panel
+    SetEdge(DockEdge),
+    AdjustCardWidth(i32),
+    AdjustTopOffset(i32),
+    AdjustMaxHeight(i32),
+    AdjustFontSize(i32),
+    SetThemePreference(ThemePreference),
+    SetAutostart(bool),
 }
 
 /// Top-level EdgeNote Desktop state machine.
@@ -298,6 +359,25 @@ impl EdgeNoteApp {
         )
     }
 
+    /// Computes the outer `28 × 76 px` transparent pill window rectangle flush to the docked edge.
+    pub fn pill_window_rect(&self) -> Rect {
+        let pill = self.pill_rect();
+        let v_pad = (PILL_WINDOW_HEIGHT - PILL_HEIGHT) / 2;
+        let x = match self.settings.edge {
+            DockEdge::Left => self.active_monitor.x,
+            DockEdge::Right => {
+                self.active_monitor.x + self.active_monitor.width - PILL_WINDOW_WIDTH
+            }
+        };
+        let y = (pill.y - v_pad).max(self.active_monitor.y);
+        Rect {
+            x,
+            y,
+            width: PILL_WINDOW_WIDTH,
+            height: PILL_WINDOW_HEIGHT,
+        }
+    }
+
     /// Computes dynamic expanded card height for the active note or settings overlay.
     pub fn expanded_height(&self) -> ExpandedHeight {
         let base_min = compute_min_card_height(self.notes.notes.len(), BASE_MIN_CARD_HEIGHT);
@@ -337,6 +417,23 @@ impl EdgeNoteApp {
             self.settings.edge,
             TAB_RAIL_WIDTH,
         )
+    }
+
+    /// Computes the target OS window rectangle for the active [`ViewMode`].
+    pub fn current_window_rect(&self) -> Rect {
+        match self.view_mode {
+            ViewMode::Collapsed => self.pill_window_rect(),
+            ViewMode::Dragging => match self.drag {
+                Some(drag) => Rect {
+                    x: drag.current_x.round() as i32 - PILL_WINDOW_WIDTH / 2,
+                    y: drag.current_y.round() as i32 - PILL_WINDOW_HEIGHT / 2,
+                    width: PILL_WINDOW_WIDTH,
+                    height: PILL_WINDOW_HEIGHT,
+                },
+                None => self.pill_window_rect(),
+            },
+            ViewMode::Expanded | ViewMode::Settings => self.card_rect(),
+        }
     }
 
     /// Records the start of a pointer press on the collapsed edge pill.
@@ -1193,5 +1290,54 @@ mod tests {
         fs::remove_dir(app.store().settings_path()).expect("remove blocking dir");
         app.save_settings().expect("retry save_settings");
         assert_eq!(app.save_indicator(), &SaveIndicator::Saved);
+    }
+
+    #[test]
+    fn current_window_rect_tracks_collapsed_dragging_expanded_and_settings() {
+        let dir = TestDir::new();
+        let mut app = test_app(&dir);
+
+        // Collapsed Right: 28x76 flush against right monitor edge, invariant under hover
+        let right_collapsed = app.current_window_rect();
+        assert_eq!(
+            right_collapsed,
+            Rect {
+                x: 1920 - PILL_WINDOW_WIDTH,
+                y: 108 - 6,
+                width: PILL_WINDOW_WIDTH,
+                height: PILL_WINDOW_HEIGHT,
+            }
+        );
+        app.set_pill_hovered(true);
+        assert_eq!(app.current_window_rect(), right_collapsed);
+
+        // Collapsed Left: flush against left monitor edge
+        app.set_edge(DockEdge::Left);
+        let left_collapsed = app.current_window_rect();
+        assert_eq!(left_collapsed.x, 0);
+        assert_eq!(left_collapsed.width, PILL_WINDOW_WIDTH);
+        assert_eq!(left_collapsed.height, PILL_WINDOW_HEIGHT);
+
+        // Dragging: 28x76 centered on active pointer coordinates
+        app.handle_pill_press(10.0, 140.0);
+        assert!(app.handle_pill_move(500.0, 300.0));
+        assert_eq!(
+            app.current_window_rect(),
+            Rect {
+                x: 500 - PILL_WINDOW_WIDTH / 2,
+                y: 300 - PILL_WINDOW_HEIGHT / 2,
+                width: PILL_WINDOW_WIDTH,
+                height: PILL_WINDOW_HEIGHT,
+            }
+        );
+
+        // Expanded & Settings return card_rect()
+        app.expand();
+        assert_eq!(app.current_window_rect(), app.card_rect());
+        assert_eq!(app.current_window_rect().width, 320 + TAB_RAIL_WIDTH);
+
+        app.open_settings();
+        assert_eq!(app.current_window_rect(), app.card_rect());
+        assert!(app.current_window_rect().height >= SETTINGS_MIN_CARD_HEIGHT);
     }
 }

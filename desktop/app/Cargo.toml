@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "EdgeNote Desktop GUI application built with iced (tiny-skia)"
 
+[[bin]]
+name = "edgenote"
+path = "src/main.rs"
+
 [dependencies]
 edgenote-core = { path = "../crates/edgenote-core" }
 iced = { version = "0.14", default-features = false, features = ["tiny-skia", "crisp", "tokio", "x11", "wayland", "linux-theme-detection"] }
