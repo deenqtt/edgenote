@@ -10,7 +10,7 @@ SetCompressor /SOLID lzma
 
 ; Build-time parameters (overridable via makensis /DNAME=VALUE)
 !ifndef VERSION
-  !define VERSION "1.1.1"
+  !define VERSION "1.2.0"
 !endif
 !ifndef BINARY
   !define BINARY "..\..\target\release\edgenote.exe"

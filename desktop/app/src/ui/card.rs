@@ -13,7 +13,8 @@ use crate::ui::{map_shortcut, settings};
 use edgenote_core::layout::{DockEdge, TAB_RAIL_WIDTH};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    button, column, container, row, scrollable, space, text, text_editor, tooltip, Space,
+    button, column, container, mouse_area, row, scrollable, space, text, text_editor, tooltip,
+    Space,
 };
 use iced::{Alignment, Element, Font, Length, Padding};
 
@@ -140,6 +141,14 @@ fn tab_rail_view(app: &EdgeNoteApp, palette: Palette, edge: DockEdge) -> Element
             .style(move |_theme, status| tab_button_style(&palette, edge, is_active, status))
             .on_press(Message::SelectTab(note_id))
             .into()
+        };
+
+        let tab_element: Element<'_, Message> = if can_delete {
+            mouse_area(tab_element)
+                .on_middle_press(Message::DeleteTab(note.id.clone()))
+                .into()
+        } else {
+            tab_element
         };
 
         rail_col = rail_col.push(tab_element);
@@ -452,5 +461,25 @@ mod tests {
         );
         kp.status = text_editor::Status::Active;
         assert!(editor_key_binding(kp).is_none());
+    }
+
+    #[test]
+    fn card_view_renders_single_and_multi_tab_rails_cleanly() {
+        let dir = std::env::temp_dir().join(format!("edgenote-card-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("create temp test dir");
+        let store = edgenote_core::storage::FileStore::new(&dir).expect("create FileStore");
+        let mut app = EdgeNoteApp::new(store);
+        app.expand();
+
+        // Single-tab state (can_delete == false)
+        assert!(!app.can_delete_tab());
+        drop(view(&app));
+
+        // Multi-tab state (can_delete == true -> tabs wrapped in middle-click mouse_area)
+        assert!(app.add_tab().is_some());
+        assert!(app.can_delete_tab());
+        drop(view(&app));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

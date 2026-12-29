@@ -361,6 +361,18 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          EXPECTED_VER="${TAG#v}"
+          for expected in \
+            "dist-flat/EdgeNote_${EXPECTED_VER}_x64-setup.exe" \
+            "dist-flat/EdgeNote_${EXPECTED_VER}_x64-portable.zip" \
+            "dist-flat/EdgeNote_${EXPECTED_VER}_universal.dmg" \
+            "dist-flat/edgenote@deden.local.shell-extension.zip"; do
+            if [ ! -f "$expected" ]; then
+              echo "Release version mismatch: missing expected asset $expected" >&2
+              exit 1
+            fi
+          done
+
           if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" dist-flat/* --repo "$GH_REPO" --clobber
           else

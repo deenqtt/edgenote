@@ -5,7 +5,7 @@
 | Edition / Version | Supported |
 | --- | --- |
 | EdgeNote `1.1.x` (GNOME Shell 46–48 Extension) | Yes |
-| EdgeNote Desktop `1.1.x` (Windows `x64`, macOS Universal) | Yes |
+| EdgeNote Desktop `1.2.x` (Windows `x64`, macOS Universal) | Yes |
 | `< 1.1.0` | No (please upgrade to the latest release) |
 
 ---

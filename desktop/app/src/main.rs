@@ -464,25 +464,25 @@ impl DesktopRuntime {
             }
 
             Message::AdjustCardWidth(delta) => {
-                let next = self.app.settings().card_width + delta;
+                let next = self.app.settings().card_width.saturating_add(delta);
                 self.app.set_card_width(next);
                 self.sync_window_task(false)
             }
 
             Message::AdjustTopOffset(delta) => {
-                let next = self.app.settings().top_offset_percent + delta;
+                let next = self.app.settings().top_offset_percent.saturating_add(delta);
                 self.app.set_top_offset_percent(next);
                 self.sync_window_task(false)
             }
 
             Message::AdjustMaxHeight(delta) => {
-                let next = self.app.settings().max_height_percent + delta;
+                let next = self.app.settings().max_height_percent.saturating_add(delta);
                 self.app.set_max_height_percent(next);
                 self.sync_window_task(false)
             }
 
             Message::AdjustFontSize(delta) => {
-                let next = self.app.settings().font_size + delta;
+                let next = self.app.settings().font_size.saturating_add(delta);
                 self.app.set_font_size(next);
                 self.sync_window_task(false)
             }
@@ -831,8 +831,30 @@ mod tests {
         assert_eq!(rt.app.settings().font_size, 14);
         let _ = rt.update(Message::SetThemePreference(ThemePreference::Light));
         assert_eq!(rt.theme(), Theme::Light);
-        let _ = rt.update(Message::SetAutostart(true));
+        rt.apply_autostart_with(true, |_| Ok(()));
         assert!(rt.app.settings().autostart);
+
+        // Extreme deltas saturate cleanly without arithmetic overflow
+        let _ = rt.update(Message::AdjustCardWidth(i32::MAX));
+        assert_eq!(
+            rt.app.settings().card_width,
+            edgenote_core::settings::MAX_CARD_WIDTH
+        );
+        let _ = rt.update(Message::AdjustTopOffset(i32::MIN));
+        assert_eq!(
+            rt.app.settings().top_offset_percent,
+            edgenote_core::layout::MIN_TOP_OFFSET_PERCENT
+        );
+        let _ = rt.update(Message::AdjustMaxHeight(i32::MAX));
+        assert_eq!(
+            rt.app.settings().max_height_percent,
+            edgenote_core::settings::MAX_MAX_HEIGHT_PERCENT
+        );
+        let _ = rt.update(Message::AdjustFontSize(i32::MIN));
+        assert_eq!(
+            rt.app.settings().font_size,
+            edgenote_core::settings::MIN_FONT_SIZE
+        );
 
         // Escape exits Settings -> Expanded, then collapses
         let _ = rt.update(Message::EscapePressed);

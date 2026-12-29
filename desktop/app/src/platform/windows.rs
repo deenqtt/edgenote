@@ -198,9 +198,17 @@ unsafe extern "system" fn enum_monitor_cb(
         return 1;
     }
 
+    let zero_rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
+        rcMonitor: zero_rect,
+        rcWork: zero_rect,
+        dwFlags: 0,
     };
     // SAFETY: `hmonitor` is supplied by Win32 `EnumDisplayMonitors` and `info.cbSize` matches
     // `size_of::<MONITORINFO>()`.
