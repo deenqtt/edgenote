@@ -1,17 +1,30 @@
 //! Cross-OS platform integration boundary.
 //!
 //! Isolates OS-specific window chrome (`WS_EX_TOOLWINDOW` on Windows,
-//! `ActivationPolicy::Accessory` + `CanJoinAllSpaces | FullScreenAuxiliary` on macOS),
-//! multi-monitor display enumeration, and Launch-at-Login behind clean hooks so
-//! platform-specific implementations (`windows.rs`, `macos.rs`, `tray.rs`) drop in
-//! without modifying `main.rs` or any UI view.
+//! `ActivationPolicy::Accessory` + `CanJoinAllSpaces | FullScreenAuxiliary | Stationary` on macOS),
+//! multi-monitor display enumeration, native system tray / global hotkey services, single-instance
+//! lock naming, and Launch-at-Login behind clean hooks.
 
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 mod fallback;
+mod macos;
+mod tray;
+mod windows;
+
+pub use tray::{
+    command_sender, command_subscription, decode_png_rgba, load_window_icon, route_hotkey_event,
+    route_menu_id, DesktopCommand, DesktopServices, APP_ICON_PNG, MENU_ID_QUIT, MENU_ID_SETTINGS,
+    MENU_ID_SWITCH_EDGE, MENU_ID_TOGGLE, TRAY_ICON_PNG,
+};
 
 use crate::state::DEFAULT_MONITOR;
 use edgenote_core::layout::MonitorRect;
-use iced::{window, Size};
+use iced::Size;
+use raw_window_handle::WindowHandle;
 use std::fmt;
+
+/// Canonical single-instance identifier for EdgeNote Desktop.
+pub const SINGLE_INSTANCE_ID: &str = "dev.deenqtt.edgenote";
 
 /// Error returned by a platform integration hook.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,19 +43,77 @@ impl fmt::Display for PlatformError {
 
 impl std::error::Error for PlatformError {}
 
+/// Returns the platform-appropriate identifier/path passed to `single_instance::SingleInstance::new`.
+///
+/// On macOS, `single-instance` opens and `flock`s the string as a filesystem path; placing it in
+/// `std::env::temp_dir()` ensures it succeeds even when launched from a read-only `.app` bundle
+/// whose working directory is `/`.
+pub fn single_instance_lock_name() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        std::env::temp_dir()
+            .join(format!("{SINGLE_INSTANCE_ID}.lock"))
+            .to_string_lossy()
+            .into_owned()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        SINGLE_INSTANCE_ID.to_string()
+    }
+}
+
 /// Performs early OS-level app setup before launching the `iced` window loop.
 pub fn init_platform_app() -> Result<(), PlatformError> {
-    fallback::init_platform_app()
+    #[cfg(target_os = "windows")]
+    {
+        windows::init_platform_app()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::init_platform_app()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        fallback::init_platform_app()
+    }
 }
 
 /// Applies native OS window chrome to the primary floating window handle.
-pub fn apply_native_window_chrome(window: &dyn window::Window) -> Result<(), PlatformError> {
-    fallback::apply_native_window_chrome(window)
+pub fn apply_native_window_chrome(handle: WindowHandle<'_>) -> Result<(), PlatformError> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::apply_native_window_chrome(handle)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::apply_native_window_chrome(handle)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        fallback::apply_native_window_chrome(handle)
+    }
 }
 
-/// Queries logical virtual-desktop rectangles for all connected monitors.
+/// Queries logical virtual-desktop work-area rectangles for all connected monitors (primary first).
+pub fn primary_and_all_monitors() -> Vec<MonitorRect> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::query_monitors()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::query_monitors()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        fallback::query_monitors()
+    }
+}
+
+/// Queries logical virtual-desktop rectangles for all connected monitors (alias of
+/// [`primary_and_all_monitors`]).
 pub fn query_monitors() -> Vec<MonitorRect> {
-    fallback::query_monitors()
+    primary_and_all_monitors()
 }
 
 /// Resolves a non-empty list of monitor rectangles from OS enumeration, `iced` window monitor
@@ -75,7 +146,14 @@ pub fn resolve_monitors(
 
 /// Enables or disables OS Launch-at-Login registration.
 pub fn set_autostart(enabled: bool) -> Result<(), PlatformError> {
-    fallback::set_autostart(enabled)
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        tray::set_autostart_native(enabled)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        fallback::set_autostart(enabled)
+    }
 }
 
 #[cfg(test)]
@@ -123,5 +201,11 @@ mod tests {
             err.to_string(),
             "platform integration error: registry access denied"
         );
+    }
+
+    #[test]
+    fn single_instance_lock_name_contains_canonical_id() {
+        let name = single_instance_lock_name();
+        assert!(name.contains(SINGLE_INSTANCE_ID));
     }
 }

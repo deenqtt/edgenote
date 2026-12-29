@@ -1,11 +1,11 @@
 //! EdgeNote Desktop (`edgenote`) — `iced 0.14` (`tiny-skia`) application entrypoint.
 
-#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use edgenote_core::layout::{Rect, PILL_WINDOW_HEIGHT, PILL_WINDOW_WIDTH};
+use edgenote_core::layout::{DockEdge, Rect, PILL_WINDOW_HEIGHT, PILL_WINDOW_WIDTH};
 use edgenote_core::settings::ThemePreference;
 use edgenote_core::storage::FileStore;
-use edgenote_desktop::platform;
+use edgenote_desktop::platform::{self, DesktopCommand, DesktopServices};
 use edgenote_desktop::state::{
     compute_pill_window_rect, EdgeNoteApp, Message, PillReleaseOutcome, ViewMode, DEFAULT_MONITOR,
     SAVE_DEBOUNCE_MS,
@@ -16,6 +16,7 @@ use iced::widget::operation;
 use iced::{
     event, keyboard, mouse, window, Color, Element, Event, Point, Size, Subscription, Task, Theme,
 };
+use single_instance::SingleInstance;
 use std::time::Duration;
 
 /// Duration in milliseconds that transient "Copied" feedback stays visible in the card header.
@@ -32,6 +33,7 @@ struct DesktopRuntime {
     native_chrome_applied: bool,
     monitor_size_queried: bool,
     has_os_monitors: bool,
+    services: Option<DesktopServices>,
 }
 
 impl Drop for DesktopRuntime {
@@ -65,6 +67,7 @@ impl DesktopRuntime {
             native_chrome_applied: false,
             monitor_size_queried: false,
             has_os_monitors,
+            services: None,
         }
     }
 
@@ -98,7 +101,8 @@ impl DesktopRuntime {
     fn subscription(&self) -> Subscription<Message> {
         let runtime_events = event::listen_with(map_runtime_event);
         let theme_events = iced::system::theme_changes().map(Message::SystemThemeMode);
-        Subscription::batch([runtime_events, theme_events])
+        let desktop_commands = platform::command_subscription().map(Message::DesktopCommand);
+        Subscription::batch([runtime_events, theme_events, desktop_commands])
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -116,11 +120,29 @@ impl DesktopRuntime {
                 if !self.native_chrome_applied {
                     self.native_chrome_applied = true;
                     tasks.push(window::run(id, |w| {
-                        if let Err(err) = platform::apply_native_window_chrome(w) {
-                            eprintln!("[EdgeNote] warning: {err}");
+                        match w.window_handle() {
+                            Ok(handle) => {
+                                if let Err(err) = platform::apply_native_window_chrome(handle) {
+                                    eprintln!("[EdgeNote] warning: {err}");
+                                }
+                            }
+                            Err(err) => {
+                                eprintln!(
+                                    "[EdgeNote] warning: failed to obtain window handle: {err}"
+                                );
+                            }
                         }
                         Message::NativeChromeApplied
                     }));
+                }
+
+                if self.services.is_none() {
+                    match DesktopServices::init() {
+                        Ok(services) => self.services = Some(services),
+                        Err(err) => {
+                            eprintln!("[EdgeNote] warning: desktop services init failed: {err}");
+                        }
+                    }
                 }
 
                 if !self.has_os_monitors && !self.monitor_size_queried {
@@ -174,6 +196,35 @@ impl DesktopRuntime {
             }
 
             Message::NativeChromeApplied => Task::none(),
+
+            Message::DesktopCommand(command) => match command {
+                DesktopCommand::Toggle => {
+                    self.app.toggle_expanded();
+                    if self.app.view_mode() == ViewMode::Expanded {
+                        self.refresh_auto_theme();
+                        Task::batch([self.sync_window_task(true), focus_editor()])
+                    } else {
+                        self.sync_window_task(false)
+                    }
+                }
+                DesktopCommand::SwitchEdge => {
+                    let next_edge = match self.app.settings().edge {
+                        DockEdge::Left => DockEdge::Right,
+                        DockEdge::Right => DockEdge::Left,
+                    };
+                    self.app.set_edge(next_edge);
+                    self.sync_window_task(false)
+                }
+                DesktopCommand::OpenSettings => {
+                    self.refresh_auto_theme();
+                    self.app.open_settings();
+                    self.sync_window_task(true)
+                }
+                DesktopCommand::Quit => {
+                    let _ = self.app.flush_now();
+                    iced::exit()
+                }
+            },
 
             Message::PillHoverChanged(hovered) => {
                 self.app.set_pill_hovered(hovered);
@@ -602,12 +653,28 @@ fn initial_window_settings() -> window::Settings {
         transparent: true,
         resizable: false,
         level: window::Level::AlwaysOnTop,
+        icon: platform::load_window_icon(),
         exit_on_close_request: false,
         ..window::Settings::default()
     }
 }
 
 fn main() -> iced::Result {
+    let lock_name = platform::single_instance_lock_name();
+    let _instance = match SingleInstance::new(&lock_name) {
+        Ok(instance) => {
+            if !instance.is_single() {
+                eprintln!("[EdgeNote] another instance is already running; exiting.");
+                return Ok(());
+            }
+            Some(instance)
+        }
+        Err(err) => {
+            eprintln!("[EdgeNote] warning: single-instance guard unavailable: {err}");
+            None
+        }
+    };
+
     if let Err(err) = platform::init_platform_app() {
         eprintln!("[EdgeNote] warning: {err}");
     }
@@ -628,7 +695,6 @@ fn main() -> iced::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use edgenote_core::layout::DockEdge;
     use iced::widget::text_editor;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -935,5 +1001,77 @@ mod tests {
         assert_eq!(rt.app.view_mode(), ViewMode::Collapsed);
         assert!(rt.app.drag_state().is_none());
         assert_eq!(rt.last_applied_rect, Some(rt.app.pill_window_rect()));
+    }
+
+    #[test]
+    fn desktop_commands_toggle_switch_edge_open_settings_and_flush_on_quit() {
+        let dir = TestDir::new();
+        let store = FileStore::new(dir.path()).expect("create FileStore");
+        let mut rt = DesktopRuntime::from_store(store.clone());
+        assert_eq!(rt.app.view_mode(), ViewMode::Collapsed);
+        assert_eq!(rt.app.settings().edge, DockEdge::Right);
+
+        // Toggle expands from Collapsed
+        let _ = rt.update(Message::DesktopCommand(DesktopCommand::Toggle));
+        assert_eq!(rt.app.view_mode(), ViewMode::Expanded);
+
+        // SwitchEdge flips Right -> Left -> Right and persists
+        let _ = rt.update(Message::DesktopCommand(DesktopCommand::SwitchEdge));
+        assert_eq!(rt.app.settings().edge, DockEdge::Left);
+        assert_eq!(store.load_settings().edge, DockEdge::Left);
+        let _ = rt.update(Message::DesktopCommand(DesktopCommand::SwitchEdge));
+        assert_eq!(rt.app.settings().edge, DockEdge::Right);
+
+        // Toggle collapses back to pill
+        let _ = rt.update(Message::DesktopCommand(DesktopCommand::Toggle));
+        assert_eq!(rt.app.view_mode(), ViewMode::Collapsed);
+
+        // OpenSettings jumps directly to Settings even when Collapsed
+        let _ = rt.update(Message::DesktopCommand(DesktopCommand::OpenSettings));
+        assert_eq!(rt.app.view_mode(), ViewMode::Settings);
+
+        // Quit synchronously flushes dirty note edits before exiting
+        let _ = rt.update(Message::CloseSettings);
+        let _ = rt.update(Message::EditorAction(text_editor::Action::Edit(
+            text_editor::Edit::Insert('Q'),
+        )));
+        assert!(rt.app.is_dirty());
+        let _ = rt.update(Message::DesktopCommand(DesktopCommand::Quit));
+        assert!(!rt.app.is_dirty());
+        assert_eq!(store.load_notes().active_note().content, "Q");
+    }
+
+    #[test]
+    fn single_instance_guard_blocks_second_concurrent_lock_and_releases_on_drop() {
+        let id = format!("dev.deenqtt.edgenote.test.{}", Uuid::new_v4());
+        #[cfg(target_os = "macos")]
+        let lock_path = std::env::temp_dir().join(format!("{id}.lock"));
+        #[cfg(target_os = "macos")]
+        let key = lock_path.to_string_lossy().into_owned();
+        #[cfg(not(target_os = "macos"))]
+        let key = id;
+
+        {
+            let first = SingleInstance::new(&key).expect("acquire first lock");
+            assert!(first.is_single());
+            let second = SingleInstance::new(&key).expect("check second lock");
+            assert!(!second.is_single());
+        }
+        let third = SingleInstance::new(&key).expect("re-acquire lock after drop");
+        assert!(third.is_single());
+        drop(third);
+
+        #[cfg(target_os = "macos")]
+        let _ = fs::remove_file(&lock_path);
+    }
+
+    #[test]
+    fn initial_window_settings_carries_app_icon_and_floating_chrome() {
+        let settings = initial_window_settings();
+        assert!(!settings.decorations);
+        assert!(settings.transparent);
+        assert!(!settings.resizable);
+        assert_eq!(settings.level, window::Level::AlwaysOnTop);
+        assert!(settings.icon.is_some());
     }
 }

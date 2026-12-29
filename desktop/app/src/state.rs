@@ -4,6 +4,7 @@
 //! `FileStore`, and layout geometry) with `iced::widget::text_editor::Content` and
 //! pure, unit-tested view/drag/save transitions.
 
+use crate::platform::DesktopCommand;
 use crate::theme::{detect_system_is_dark, Palette};
 use edgenote_core::history::{UndoStack, DEFAULT_MAX_HISTORY};
 use edgenote_core::layout::{
@@ -112,6 +113,7 @@ pub enum Message {
     MonitorSizeDetected(Option<Size>),
     SystemThemeMode(iced::theme::Mode),
     NativeChromeApplied,
+    DesktopCommand(DesktopCommand),
 
     // Collapsed pill pointer interactions
     PillHoverChanged(bool),

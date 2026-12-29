@@ -1,11 +1,11 @@
 //! Linux / generic desktop fallback implementations for platform integration hooks.
 //!
-//! Used during local Linux development preview and as a compile-safe fallback until
-//! platform-specific `windows.rs` and `macos.rs` modules are wired in.
+//! Used during local Linux development preview where GNOME EdgeNote already runs natively and
+//! GTK/libappindicator tray dependencies are intentionally omitted.
 
 use crate::platform::PlatformError;
 use edgenote_core::layout::MonitorRect;
-use iced::window;
+use raw_window_handle::WindowHandle;
 
 /// Performs early platform initialization before the `iced` event loop starts.
 pub fn init_platform_app() -> Result<(), PlatformError> {
@@ -13,7 +13,7 @@ pub fn init_platform_app() -> Result<(), PlatformError> {
 }
 
 /// Applies native OS window chrome hints (no-op on the generic fallback).
-pub fn apply_native_window_chrome(_window: &dyn window::Window) -> Result<(), PlatformError> {
+pub fn apply_native_window_chrome(_handle: WindowHandle<'_>) -> Result<(), PlatformError> {
     Ok(())
 }
 
