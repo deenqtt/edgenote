@@ -155,6 +155,12 @@ jobs:
           $outZip = Join-Path $releaseDir "EdgeNote_${env:VERSION}_x64-portable.zip"
           Compress-Archive -Path "portable-stage/*" -DestinationPath $outZip -Force
 
+      - name: Attest build provenance (SLSA v1)
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: release-assets/*
+
       - name: Compute SHA-256 checksums
         shell: pwsh
         run: |
@@ -171,12 +177,6 @@ jobs:
           )
           Get-Content (Join-Path $releaseDir "SHA256SUMS-windows.txt")
 
-      - name: Attest build provenance (SLSA v1)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/attest-build-provenance@v2
-        with:
-          subject-path: release-assets/*
-
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -188,6 +188,8 @@ jobs:
     name: Build macOS (Universal)
     needs: quality-and-security
     runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
     permissions:
       contents: read
       id-token: write
@@ -253,18 +255,18 @@ jobs:
             -format UDZO \
             "release-assets/EdgeNote_${VERSION}_universal.dmg"
 
+      - name: Attest build provenance (SLSA v1)
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: release-assets/*
+
       - name: Compute SHA-256 checksums
         run: |
           set -euo pipefail
           cd release-assets
           shasum -a 256 EdgeNote_*_universal.dmg > SHA256SUMS-macos.txt
           cat SHA256SUMS-macos.txt
-
-      - name: Attest build provenance (SLSA v1)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/attest-build-provenance@v2
-        with:
-          subject-path: release-assets/*
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
@@ -296,17 +298,19 @@ jobs:
           ./scripts/package.sh
           mkdir -p release-assets
           cp dist/edgenote@deden.local.shell-extension.zip release-assets/
-          (
-            cd release-assets
-            sha256sum edgenote@deden.local.shell-extension.zip > SHA256SUMS-gnome.txt
-            cat SHA256SUMS-gnome.txt
-          )
 
       - name: Attest build provenance (SLSA v1)
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: release-assets/*
+
+      - name: Compute SHA-256 checksums
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum edgenote@deden.local.shell-extension.zip > SHA256SUMS-gnome.txt
+          cat SHA256SUMS-gnome.txt
 
       - name: Upload GNOME extension artifact
         uses: actions/upload-artifact@v4
@@ -345,20 +349,23 @@ jobs:
 
           (
             cd dist-flat
-            LC_ALL=C ls -1 | sort | xargs sha256sum > SHA256SUMS.txt
+            LC_ALL=C ls -1 | sort | xargs sha256sum > ../SHA256SUMS.txt
           )
+          mv SHA256SUMS.txt dist-flat/SHA256SUMS.txt
           cat dist-flat/SHA256SUMS.txt
 
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist-flat/* --clobber
+          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist-flat/* --repo "$GH_REPO" --clobber
           else
             gh release create "$TAG" dist-flat/* \
+              --repo "$GH_REPO" \
               --title "EdgeNote $TAG" \
               --generate-notes
           fi

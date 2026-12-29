@@ -106,8 +106,11 @@ dbus-run-session -- gnome-shell --nested --wayland
 Every official release ships with `SHA256SUMS.txt` and **SLSA v1 Build Provenance** attestations.
 
 ```bash
-# 1. Verify SHA-256 checksum (Linux / Git Bash; on macOS use `shasum -a 256 -c`)
+# 1. Verify SHA-256 checksum
+# Linux / Git Bash:
 sha256sum -c --ignore-missing SHA256SUMS.txt
+# macOS:
+grep 'EdgeNote_.*_universal\.dmg' SHA256SUMS.txt | shasum -a 256 -c -
 
 # 2. Verify SLSA v1 build provenance via GitHub CLI (gh)
 gh attestation verify EdgeNote_<version>_x64-setup.exe --repo deenqtt/edgenote

@@ -49,7 +49,7 @@ Download both your installer/archive and `SHA256SUMS.txt` from the [GitHub Relea
 sha256sum -c --ignore-missing SHA256SUMS.txt
 
 # macOS
-shasum -a 256 -c --ignore-missing SHA256SUMS.txt
+grep 'EdgeNote_.*_universal\.dmg' SHA256SUMS.txt | shasum -a 256 -c -
 ```
 
 ```powershell
