@@ -160,14 +160,14 @@ pub fn decode_png_rgba(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), PlatformErro
         png::ColorType::Rgba => frame.to_vec(),
         png::ColorType::Rgb => {
             let mut out = Vec::with_capacity(rgba_byte_len(info.width, info.height)?);
-            for px in frame.chunks_exact(3) {
+            for px in frame.as_chunks::<3>().0 {
                 out.extend_from_slice(&[px[0], px[1], px[2], 255]);
             }
             out
         }
         png::ColorType::GrayscaleAlpha => {
             let mut out = Vec::with_capacity(rgba_byte_len(info.width, info.height)?);
-            for px in frame.chunks_exact(2) {
+            for px in frame.as_chunks::<2>().0 {
                 out.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
             }
             out
@@ -401,7 +401,7 @@ mod tests {
         let (tray_rgba, tw, th) = decode_png_rgba(TRAY_ICON_PNG).expect("decode tray.png");
         assert_eq!((tw, th), (32, 32));
         assert_eq!(tray_rgba.len(), (32 * 32 * 4) as usize);
-        assert!(tray_rgba.chunks_exact(4).any(|px| px[3] == 255));
+        assert!(tray_rgba.as_chunks::<4>().0.iter().any(|px| px[3] == 255));
 
         let (app_rgba, aw, ah) = decode_png_rgba(APP_ICON_PNG).expect("decode icon.png");
         assert_eq!((aw, ah), (512, 512));
