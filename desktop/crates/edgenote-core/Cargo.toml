@@ -1,0 +1,10 @@
+[package]
+name = "edgenote-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core state, undo/redo history, geometry layout, settings, and crash-safe storage for EdgeNote Desktop"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
