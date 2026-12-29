@@ -188,7 +188,7 @@ impl EdgeNoteApp {
         self.pill_hovered
     }
 
-    /// Updates pill hover state (ignored outside collapsed/dragging states).
+    /// Updates pill hover state (ignored outside [`ViewMode::Collapsed`]).
     pub fn set_pill_hovered(&mut self, hovered: bool) {
         self.pill_hovered = hovered && self.view_mode == ViewMode::Collapsed;
     }
@@ -493,7 +493,16 @@ impl EdgeNoteApp {
     }
 
     /// Activates the tab matching `id`, preserving independent per-note undo history.
+    /// Clicking the already-active tab while in [`ViewMode::Settings`] returns to
+    /// [`ViewMode::Expanded`] without marking notes dirty.
     pub fn select_tab(&mut self, id: &str) -> bool {
+        if id == self.notes.active_id {
+            if self.view_mode == ViewMode::Settings {
+                self.view_mode = ViewMode::Expanded;
+                return true;
+            }
+            return false;
+        }
         if !self.notes.set_active(id) {
             return false;
         }
@@ -541,8 +550,14 @@ impl EdgeNoteApp {
     }
 
     /// Applies an `iced` [`text_editor::Action`] to the active buffer and records history if text changed.
+    /// Non-edit actions (`Move`, `Click`, `Drag`, `Select`, `Scroll`) return `false` immediately
+    /// without cloning buffer contents.
     pub fn apply_editor_action(&mut self, action: text_editor::Action) -> bool {
+        let is_edit = action.is_edit();
         self.editor_content.perform(action);
+        if !is_edit {
+            return false;
+        }
         let new_text = self.editor_content.text();
         self.apply_active_text(new_text)
     }
@@ -692,12 +707,16 @@ impl EdgeNoteApp {
         self.save_settings()
     }
 
-    /// Persists clamped `settings.json` atomically, updating `SaveIndicator` on failure.
+    /// Persists clamped `settings.json` atomically, updating `SaveIndicator` on failure and
+    /// clearing a prior error indicator on recovery when notes are clean.
     pub fn save_settings(&mut self) -> Result<(), StorageError> {
         self.settings = self.settings.clone().clamped();
         if let Err(err) = self.store.save_settings(&self.settings) {
             self.save_indicator = SaveIndicator::Error(err.to_string());
             return Err(err);
+        }
+        if !self.dirty_notes && matches!(self.save_indicator, SaveIndicator::Error(_)) {
+            self.save_indicator = SaveIndicator::Saved;
         }
         Ok(())
     }
@@ -1115,5 +1134,64 @@ mod tests {
         // Pill press is ignored while already expanded
         app.handle_pill_press(10.0, 10.0);
         assert!(app.drag_state().is_none());
+    }
+
+    #[test]
+    fn non_edit_editor_actions_return_false_without_marking_dirty() {
+        let dir = TestDir::new();
+        let mut app = test_app(&dir);
+        app.expand();
+        app.set_active_content("hello\nworld");
+        app.flush_now().expect("flush initial note");
+
+        let rev_before = app.save_revision();
+        assert!(!app.is_dirty());
+        assert_eq!(app.save_indicator(), &SaveIndicator::Saved);
+
+        assert!(!app.apply_editor_action(text_editor::Action::Move(text_editor::Motion::Left)));
+        assert!(!app.apply_editor_action(text_editor::Action::Scroll { lines: 1 }));
+        assert!(!app.apply_editor_action(text_editor::Action::SelectAll));
+
+        assert!(!app.is_dirty());
+        assert_eq!(app.save_revision(), rev_before);
+        assert_eq!(app.save_indicator(), &SaveIndicator::Saved);
+    }
+
+    #[test]
+    fn selecting_already_active_tab_exits_settings_without_marking_dirty() {
+        let dir = TestDir::new();
+        let mut app = test_app(&dir);
+        app.expand();
+        app.open_settings();
+        assert_eq!(app.view_mode(), ViewMode::Settings);
+
+        let rev_before = app.save_revision();
+        assert!(!app.is_dirty());
+
+        // Clicking the already-active tab returns from Settings -> Expanded without dirtying notes
+        assert!(app.select_tab("note-1"));
+        assert_eq!(app.view_mode(), ViewMode::Expanded);
+        assert!(!app.is_dirty());
+        assert_eq!(app.save_revision(), rev_before);
+        assert_eq!(app.save_indicator(), &SaveIndicator::Saved);
+
+        // Selecting already-active tab while already Expanded remains a no-op returning false
+        assert!(!app.select_tab("note-1"));
+    }
+
+    #[test]
+    fn save_settings_recovery_clears_error_indicator_when_notes_are_clean() {
+        let dir = TestDir::new();
+        let mut app = test_app(&dir);
+
+        // Block settings.json with a directory to force an error
+        fs::create_dir_all(app.store().settings_path()).expect("create blocking dir");
+        assert!(app.save_settings().is_err());
+        assert!(matches!(app.save_indicator(), SaveIndicator::Error(_)));
+
+        // Remove blocker and retry save_settings -> restores SaveIndicator::Saved
+        fs::remove_dir(app.store().settings_path()).expect("remove blocking dir");
+        app.save_settings().expect("retry save_settings");
+        assert_eq!(app.save_indicator(), &SaveIndicator::Saved);
     }
 }
