@@ -67,9 +67,15 @@ impl FileStore {
     /// Loads `notes.json`, preserving corrupt files and migrating legacy `note.txt` if needed.
     pub fn load_notes(&self) -> NotesState {
         let notes_path = self.notes_path();
-        match fs::read_to_string(&notes_path) {
-            Ok(raw) => match serde_json::from_str::<NotesState>(&raw) {
-                Ok(parsed) => return parsed.normalize(),
+        match fs::read(&notes_path) {
+            Ok(bytes) => match std::str::from_utf8(&bytes) {
+                Ok(raw) => match serde_json::from_str::<NotesState>(raw) {
+                    Ok(parsed) => return parsed.normalize(),
+                    Err(_) => {
+                        self.backup_corrupt_file(&notes_path, NOTES_FILE);
+                        return NotesState::initial("");
+                    }
+                },
                 Err(_) => {
                     self.backup_corrupt_file(&notes_path, NOTES_FILE);
                     return NotesState::initial("");
@@ -77,7 +83,8 @@ impl FileStore {
             },
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => {
-                self.backup_corrupt_file(&notes_path, NOTES_FILE);
+                // Non-corruption I/O error (e.g., permission denied, sharing violation):
+                // leave notes.json untouched on disk.
                 return NotesState::initial("");
             }
         }
@@ -94,6 +101,7 @@ impl FileStore {
 
     /// Atomically normalizes and writes `notes.json`.
     pub fn save_notes(&self, state: &NotesState) -> Result<(), StorageError> {
+        ensure_private_dir(&self.data_dir)?;
         let normalized = state.clone().normalize();
         write_atomic_json(&self.notes_path(), &normalized)
     }
@@ -112,6 +120,7 @@ impl FileStore {
 
     /// Atomically clamps and writes `settings.json`.
     pub fn save_settings(&self, settings: &AppSettings) -> Result<(), StorageError> {
+        ensure_private_dir(&self.data_dir)?;
         let clamped = settings.clone().clamped();
         write_atomic_json(&self.settings_path(), &clamped)
     }
@@ -150,11 +159,21 @@ pub fn ensure_private_dir(dir: &Path) -> Result<(), StorageError> {
     Ok(())
 }
 
+/// Resolves the parent directory of `target`, normalizing missing or empty parents to `"."`.
+fn resolve_parent_dir(target: &Path) -> &Path {
+    match target.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    }
+}
+
 /// Serializes `value` as pretty JSON and writes it atomically via a sibling temp file,
 /// `sync_all()`, and `rename()` (with `0600` permissions on Unix).
 pub fn write_atomic_json<T: Serialize>(target: &Path, value: &T) -> Result<(), StorageError> {
-    let dir = target.parent().unwrap_or_else(|| Path::new("."));
-    ensure_private_dir(dir)?;
+    let dir = resolve_parent_dir(target);
+    if !dir.exists() {
+        fs::create_dir_all(dir)?;
+    }
 
     let bytes = serde_json::to_vec_pretty(value)?;
     let file_name = target
@@ -403,5 +422,113 @@ mod tests {
     fn default_location_resolves_project_dirs() {
         let dirs = ProjectDirs::from("io.github.deenqtt", "EdgeNote", "edgenote");
         assert!(dirs.is_some());
+    }
+
+    #[test]
+    fn load_notes_does_not_quarantine_on_non_corruption_io_error() {
+        let dir = TestDir::new();
+        let store = FileStore::new(dir.path()).expect("create store");
+        // Put a directory at notes.json so fs::read fails with IsADirectory / PermissionDenied
+        fs::create_dir_all(store.notes_path()).expect("create dir at notes.json");
+
+        let recovered = store.load_notes();
+        assert_eq!(recovered, NotesState::initial(""));
+        assert!(store.notes_path().is_dir());
+
+        let backups: Vec<PathBuf> = fs::read_dir(store.data_dir())
+            .expect("read dir")
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("notes.json.corrupt."))
+            })
+            .collect();
+        assert!(
+            backups.is_empty(),
+            "unexpected corrupt backups: {backups:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_notes_does_not_quarantine_on_permission_denied() {
+        let dir = TestDir::new();
+        let store = FileStore::new(dir.path()).expect("create store");
+        let original =
+            r#"{"version":2,"activeId":"note-1","notes":[{"id":"note-1","content":"keep"}]}"#;
+        fs::write(store.notes_path(), original).expect("write notes.json");
+        fs::set_permissions(store.notes_path(), fs::Permissions::from_mode(0o000))
+            .expect("chmod 000");
+
+        // Only run assertion when running as non-root (where mode 000 denies reads)
+        let denied = fs::read(store.notes_path()).is_err();
+        if denied {
+            let recovered = store.load_notes();
+            assert_eq!(recovered, NotesState::initial(""));
+            assert!(store.notes_path().exists());
+
+            let backups: Vec<PathBuf> = fs::read_dir(store.data_dir())
+                .expect("read dir")
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("notes.json.corrupt."))
+                })
+                .collect();
+            assert!(
+                backups.is_empty(),
+                "unexpected corrupt backups: {backups:?}"
+            );
+        }
+
+        // Restore permissions so TestDir Drop cleanup succeeds cleanly
+        let _ = fs::set_permissions(store.notes_path(), fs::Permissions::from_mode(0o600));
+    }
+
+    #[test]
+    fn write_atomic_json_normalizes_bare_filename_parent_and_preserves_existing_parent_perms() {
+        assert_eq!(resolve_parent_dir(Path::new("notes.json")), Path::new("."));
+        assert_eq!(resolve_parent_dir(Path::new("")), Path::new("."));
+        assert_eq!(
+            resolve_parent_dir(Path::new("/tmp/edgenote/notes.json")),
+            Path::new("/tmp/edgenote")
+        );
+
+        let dir = TestDir::new();
+        let shared = dir.path().join("shared");
+        fs::create_dir_all(&shared).expect("create shared dir");
+        #[cfg(unix)]
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).expect("chmod 755");
+
+        let target = shared.join("sample.json");
+        write_atomic_json(&target, &NotesState::initial("ok")).expect("write sample.json");
+        assert!(target.exists());
+
+        #[cfg(unix)]
+        {
+            let dir_mode = fs::metadata(&shared)
+                .expect("shared metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o755);
+
+            let file_mode = fs::metadata(&target)
+                .expect("file metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(file_mode, 0o600);
+        }
+
+        // Also creates missing nested parents when parent does not yet exist
+        let nested_target = dir.path().join("new_parent/sub/sample.json");
+        write_atomic_json(&nested_target, &NotesState::initial("nested"))
+            .expect("write nested sample.json");
+        assert!(nested_target.exists());
     }
 }

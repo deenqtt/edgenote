@@ -108,7 +108,7 @@ pub fn find_monitor_index_at_point(monitors: &[MonitorRect], x: i32, y: i32) -> 
 /// Computes minimum card height so vertical side tabs never overflow past the bottom of the card.
 pub fn compute_min_card_height(tab_count: usize, base_min_height: i32) -> i32 {
     let safe_tabs = tab_count.max(1).min(i32::MAX as usize) as i32;
-    let rail_height = 14 + 48 + (safe_tabs - 1).saturating_mul(37) + 35 + 16;
+    let rail_height = 113_i32.saturating_add((safe_tabs - 1).saturating_mul(37));
     base_min_height.max(rail_height)
 }
 
@@ -298,6 +298,7 @@ mod tests {
         assert_eq!(compute_min_card_height(1, 140), 140);
         assert_eq!(compute_min_card_height(5, 140), 261);
         assert!(compute_min_card_height(5, 140) > 220);
+        assert_eq!(compute_min_card_height(usize::MAX, 140), i32::MAX);
     }
 
     #[test]
