@@ -37,6 +37,28 @@ pub const DEFAULT_MONITOR: MonitorRect = MonitorRect {
     height: 1080,
 };
 
+/// Computes the outer `28 × 76 px` transparent pill window rectangle flush to the docked edge
+/// without requiring a full [`EdgeNoteApp`] instance.
+pub fn compute_pill_window_rect(
+    monitor: MonitorRect,
+    top_offset_percent: i32,
+    edge: DockEdge,
+) -> Rect {
+    let pill = compute_pill_rect(monitor, top_offset_percent, false, edge);
+    let v_pad = (PILL_WINDOW_HEIGHT - PILL_HEIGHT) / 2;
+    let x = match edge {
+        DockEdge::Left => monitor.x,
+        DockEdge::Right => monitor.x + monitor.width - PILL_WINDOW_WIDTH,
+    };
+    let y = (pill.y - v_pad).max(monitor.y);
+    Rect {
+        x,
+        y,
+        width: PILL_WINDOW_WIDTH,
+        height: PILL_WINDOW_HEIGHT,
+    }
+}
+
 /// Active visual state of the EdgeNote floating window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewMode {
@@ -361,21 +383,11 @@ impl EdgeNoteApp {
 
     /// Computes the outer `28 × 76 px` transparent pill window rectangle flush to the docked edge.
     pub fn pill_window_rect(&self) -> Rect {
-        let pill = self.pill_rect();
-        let v_pad = (PILL_WINDOW_HEIGHT - PILL_HEIGHT) / 2;
-        let x = match self.settings.edge {
-            DockEdge::Left => self.active_monitor.x,
-            DockEdge::Right => {
-                self.active_monitor.x + self.active_monitor.width - PILL_WINDOW_WIDTH
-            }
-        };
-        let y = (pill.y - v_pad).max(self.active_monitor.y);
-        Rect {
-            x,
-            y,
-            width: PILL_WINDOW_WIDTH,
-            height: PILL_WINDOW_HEIGHT,
-        }
+        compute_pill_window_rect(
+            self.active_monitor,
+            self.settings.top_offset_percent,
+            self.settings.edge,
+        )
     }
 
     /// Computes dynamic expanded card height for the active note or settings overlay.
@@ -563,9 +575,19 @@ impl EdgeNoteApp {
         }
     }
 
-    /// Handles window focus loss: collapses when unpinned, stays visible when pinned.
-    /// Returns `true` if the window collapsed.
+    /// Handles window focus loss: cancels any active pill drag back to `Collapsed`, collapses an
+    /// expanded card when unpinned, and keeps an expanded card visible when pinned.
+    /// Returns `true` if the view mode transitioned back to `Collapsed`.
     pub fn on_unfocused(&mut self) -> bool {
+        if self.view_mode == ViewMode::Dragging || self.drag.is_some() {
+            self.drag = None;
+            self.pill_hovered = false;
+            if self.view_mode == ViewMode::Dragging {
+                self.view_mode = ViewMode::Collapsed;
+                return true;
+            }
+            return false;
+        }
         if self.settings.pinned {
             return false;
         }
@@ -1339,5 +1361,25 @@ mod tests {
         app.open_settings();
         assert_eq!(app.current_window_rect(), app.card_rect());
         assert!(app.current_window_rect().height >= SETTINGS_MIN_CARD_HEIGHT);
+    }
+
+    #[test]
+    fn on_unfocused_cancels_mid_drag_cleanly_even_when_pinned() {
+        let dir = TestDir::new();
+        let mut app = test_app(&dir);
+        app.toggle_pin();
+        assert!(app.settings().pinned);
+
+        // Start dragging the collapsed pill
+        app.handle_pill_press(1910.0, 140.0);
+        assert!(app.handle_pill_move(1700.0, 260.0));
+        assert_eq!(app.view_mode(), ViewMode::Dragging);
+        assert!(app.drag_state().is_some());
+
+        // Focus loss mid-drag cancels drag cleanly and returns to Collapsed
+        assert!(app.on_unfocused());
+        assert_eq!(app.view_mode(), ViewMode::Collapsed);
+        assert!(app.drag_state().is_none());
+        assert!(!app.pill_hovered());
     }
 }

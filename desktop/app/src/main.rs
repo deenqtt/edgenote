@@ -7,7 +7,8 @@ use edgenote_core::settings::ThemePreference;
 use edgenote_core::storage::FileStore;
 use edgenote_desktop::platform;
 use edgenote_desktop::state::{
-    EdgeNoteApp, Message, PillReleaseOutcome, ViewMode, SAVE_DEBOUNCE_MS,
+    compute_pill_window_rect, EdgeNoteApp, Message, PillReleaseOutcome, ViewMode, DEFAULT_MONITOR,
+    SAVE_DEBOUNCE_MS,
 };
 use edgenote_desktop::theme::detect_system_is_dark;
 use edgenote_desktop::ui;
@@ -68,10 +69,6 @@ impl DesktopRuntime {
     }
 
     fn boot() -> (Self, Task<Message>) {
-        if let Err(err) = platform::init_platform_app() {
-            eprintln!("[EdgeNote] warning: {err}");
-        }
-
         let store = open_file_store();
         let runtime = Self::from_store(store);
 
@@ -367,10 +364,7 @@ impl DesktopRuntime {
             }
 
             Message::Undo => {
-                if !matches!(
-                    self.app.view_mode(),
-                    ViewMode::Expanded | ViewMode::Settings
-                ) {
+                if self.app.view_mode() != ViewMode::Expanded {
                     return Task::none();
                 }
                 if self.app.undo() {
@@ -382,10 +376,7 @@ impl DesktopRuntime {
             }
 
             Message::Redo => {
-                if !matches!(
-                    self.app.view_mode(),
-                    ViewMode::Expanded | ViewMode::Settings
-                ) {
+                if self.app.view_mode() != ViewMode::Expanded {
                     return Task::none();
                 }
                 if self.app.redo() {
@@ -454,11 +445,21 @@ impl DesktopRuntime {
             }
 
             Message::SetAutostart(enabled) => {
-                self.app.set_autostart(enabled);
-                if let Err(err) = platform::set_autostart(enabled) {
-                    eprintln!("[EdgeNote] warning: failed to update autostart: {err}");
-                }
+                self.apply_autostart_with(enabled, platform::set_autostart);
                 Task::none()
+            }
+        }
+    }
+
+    fn apply_autostart_with(
+        &mut self,
+        enabled: bool,
+        setter: impl FnOnce(bool) -> Result<(), platform::PlatformError>,
+    ) {
+        match setter(enabled) {
+            Ok(()) => self.app.set_autostart(enabled),
+            Err(err) => {
+                eprintln!("[EdgeNote] warning: failed to update autostart: {err}");
             }
         }
     }
@@ -478,8 +479,8 @@ impl DesktopRuntime {
 
     fn sync_window_task(&mut self, gain_focus: bool) -> Task<Message> {
         let rect = self.app.current_window_rect();
-        let changed = self.last_applied_rect != Some(rect);
-        if !changed && !gain_focus {
+        let (size_changed, pos_changed) = window_rect_diff(self.last_applied_rect, rect);
+        if !size_changed && !pos_changed && !gain_focus {
             return Task::none();
         }
         self.last_applied_rect = Some(rect);
@@ -492,8 +493,10 @@ impl DesktopRuntime {
 
         let apply_to = move |id: window::Id| {
             let mut tasks = Vec::new();
-            if changed {
+            if size_changed {
                 tasks.push(window::resize(id, size));
+            }
+            if pos_changed {
                 tasks.push(window::move_to(id, pos));
             }
             if gain_focus {
@@ -510,6 +513,16 @@ impl DesktopRuntime {
                 None => Task::none(),
             })
         }
+    }
+}
+
+fn window_rect_diff(prev: Option<Rect>, next: Rect) -> (bool, bool) {
+    match prev {
+        Some(p) => (
+            p.width != next.width || p.height != next.height,
+            p.x != next.x || p.y != next.y,
+        ),
+        None => (true, true),
     }
 }
 
@@ -568,7 +581,8 @@ fn open_file_store() -> FileStore {
             eprintln!(
                 "[EdgeNote] warning: failed to open default data dir ({err}); using temp fallback"
             );
-            let fallback = std::env::temp_dir().join("edgenote-fallback");
+            let fallback =
+                std::env::temp_dir().join(format!("edgenote-fallback-{}", std::process::id()));
             FileStore::new(&fallback).expect("create fallback FileStore in temp dir")
         }
     }
@@ -576,9 +590,10 @@ fn open_file_store() -> FileStore {
 
 fn initial_window_settings() -> window::Settings {
     let store = open_file_store();
+    let settings = store.load_settings();
     let monitors = platform::resolve_monitors(platform::query_monitors(), None);
-    let app = EdgeNoteApp::with_monitors(store, monitors, detect_system_is_dark());
-    let rect = app.current_window_rect();
+    let primary = monitors.first().copied().unwrap_or(DEFAULT_MONITOR);
+    let rect = compute_pill_window_rect(primary, settings.top_offset_percent, settings.edge);
 
     window::Settings {
         size: Size::new(rect.width as f32, rect.height as f32),
@@ -593,6 +608,10 @@ fn initial_window_settings() -> window::Settings {
 }
 
 fn main() -> iced::Result {
+    if let Err(err) = platform::init_platform_app() {
+        eprintln!("[EdgeNote] warning: {err}");
+    }
+
     iced::application(
         DesktopRuntime::boot,
         DesktopRuntime::update,
@@ -815,5 +834,106 @@ mod tests {
             ),
             Some(Message::EscapePressed)
         ));
+    }
+
+    #[test]
+    fn undo_and_redo_are_no_ops_while_settings_is_open() {
+        let dir = TestDir::new();
+        let mut rt = test_runtime(&dir);
+
+        // Expand and create two undoable snapshots, then step back once so both undo & redo exist
+        let _ = rt.update(Message::ToggleExpanded);
+        assert!(rt.app.set_active_content("first"));
+        assert!(rt.app.set_active_content("second"));
+        assert!(rt.app.set_active_content("third"));
+        let _ = rt.update(Message::Undo);
+        assert_eq!(rt.app.active_note().content, "second");
+        assert!(rt.app.can_undo());
+        assert!(rt.app.can_redo());
+
+        // Open Settings -> Undo and Redo must not mutate hidden note content
+        let _ = rt.update(Message::ToggleSettings);
+        assert_eq!(rt.app.view_mode(), ViewMode::Settings);
+        let rev_before = rt.app.save_revision();
+
+        let _ = rt.update(Message::Undo);
+        assert_eq!(rt.app.active_note().content, "second");
+        assert_eq!(rt.app.save_revision(), rev_before);
+
+        let _ = rt.update(Message::Redo);
+        assert_eq!(rt.app.active_note().content, "second");
+        assert_eq!(rt.app.save_revision(), rev_before);
+
+        // Close Settings -> Undo and Redo resume working normally
+        let _ = rt.update(Message::CloseSettings);
+        assert_eq!(rt.app.view_mode(), ViewMode::Expanded);
+        let _ = rt.update(Message::Undo);
+        assert_eq!(rt.app.active_note().content, "first");
+        let _ = rt.update(Message::Redo);
+        assert_eq!(rt.app.active_note().content, "second");
+    }
+
+    #[test]
+    fn autostart_persists_only_when_platform_call_succeeds() {
+        let dir = TestDir::new();
+        let mut rt = test_runtime(&dir);
+        assert!(!rt.app.settings().autostart);
+
+        // Simulated OS failure must NOT mutate settings or settings.json
+        rt.apply_autostart_with(true, |_| {
+            Err(platform::PlatformError::OperationFailed(
+                "permission denied".to_string(),
+            ))
+        });
+        assert!(!rt.app.settings().autostart);
+        assert!(!rt.app.store().load_settings().autostart);
+
+        // Simulated OS success persists settings.autostart = true
+        rt.apply_autostart_with(true, |_| Ok(()));
+        assert!(rt.app.settings().autostart);
+        assert!(rt.app.store().load_settings().autostart);
+    }
+
+    #[test]
+    fn window_rect_diff_separates_size_and_position_changes_and_unfocus_cancels_drag() {
+        let pill_a = Rect {
+            x: 1892,
+            y: 102,
+            width: PILL_WINDOW_WIDTH,
+            height: PILL_WINDOW_HEIGHT,
+        };
+        let pill_b = Rect {
+            x: 1500,
+            y: 240,
+            width: PILL_WINDOW_WIDTH,
+            height: PILL_WINDOW_HEIGHT,
+        };
+        let card = Rect {
+            x: 1556,
+            y: 108,
+            width: 354,
+            height: 200,
+        };
+
+        assert_eq!(window_rect_diff(None, pill_a), (true, true));
+        assert_eq!(window_rect_diff(Some(pill_a), pill_a), (false, false));
+        // Dragging only changes position -> no redundant resize
+        assert_eq!(window_rect_diff(Some(pill_a), pill_b), (false, true));
+        // Expanding changes both size and position
+        assert_eq!(window_rect_diff(Some(pill_a), card), (true, true));
+
+        // Focus loss mid-drag cancels drag and restores pill window rect
+        let dir = TestDir::new();
+        let mut rt = test_runtime(&dir);
+        let _ = rt.update(Message::WindowMoved(Point::new(1892.0, 102.0)));
+        let _ = rt.update(Message::CursorMoved(Point::new(20.0, 38.0)));
+        let _ = rt.update(Message::PillPress);
+        let _ = rt.update(Message::CursorMoved(Point::new(-200.0, 120.0)));
+        assert_eq!(rt.app.view_mode(), ViewMode::Dragging);
+
+        let _ = rt.update(Message::WindowUnfocused);
+        assert_eq!(rt.app.view_mode(), ViewMode::Collapsed);
+        assert!(rt.app.drag_state().is_none());
+        assert_eq!(rt.last_applied_rect, Some(rt.app.pill_window_rect()));
     }
 }
