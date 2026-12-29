@@ -26,9 +26,9 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 #[cfg(target_os = "windows")]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, MONITORINFOF_PRIMARY,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_APPWINDOW,
-    WS_EX_TOOLWINDOW,
+    GetWindowLongPtrW, IsWindowVisible, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
+    MONITORINFOF_PRIMARY, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SW_HIDE, SW_SHOWNA, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 
 #[cfg(target_os = "windows")]
@@ -54,6 +54,12 @@ pub(crate) fn compute_toolwindow_ex_style(current: isize) -> isize {
 
 /// Converts a Win32 physical work-area `RECT` and effective per-monitor DPI into a logical DIP
 /// [`MonitorRect`]. Returns `None` if the resulting dimensions are non-positive.
+///
+/// **Mixed-DPI multi-monitor caveat:** Dividing each monitor's virtual-screen origin (`left`,
+/// `top`) independently by its own effective DPI yields exact logical bounds for single-monitor
+/// and uniform-DPI multi-monitor setups, while on heterogeneous mixed-DPI arrangements adjacent
+/// monitor origins can exhibit small logical-space offsets relative to Win32's physical virtual
+/// desktop coordinate grid (matching `winit`'s per-monitor logical position scaling).
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn physical_work_rect_to_logical(
     left: i32,
@@ -126,13 +132,20 @@ pub fn apply_native_window_chrome(handle: WindowHandle<'_>) -> Result<(), Platfo
 
     let hwnd = win32.hwnd.get() as HWND;
     // SAFETY: `hwnd` is a live Win32 window handle borrowed from `iced::window::run` on the UI
-    // thread for the duration of this call. Updating `GWL_EXSTYLE` followed by `SetWindowPos`
-    // with `SWP_FRAMECHANGED` is the documented Win32 sequence to refresh cached window styles.
+    // thread for the duration of this call. Hiding a visible window before modifying
+    // `WS_EX_TOOLWINDOW` / `WS_EX_APPWINDOW`, refreshing cached styles via `SetWindowPos`
+    // (`SWP_FRAMECHANGED`), and restoring visibility with `SW_SHOWNA` ensures Windows 10/11
+    // reliably removes the shell Taskbar button without stealing focus.
     unsafe {
+        let was_visible = IsWindowVisible(hwnd) != 0;
+        if was_visible {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+
         let current_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         let next_style = compute_toolwindow_ex_style(current_style);
         let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_style);
-        let _ = SetWindowPos(
+        let pos_ok = SetWindowPos(
             hwnd,
             ptr::null_mut(),
             0,
@@ -140,7 +153,17 @@ pub fn apply_native_window_chrome(handle: WindowHandle<'_>) -> Result<(), Platfo
             0,
             0,
             SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-        );
+        ) != 0;
+
+        if was_visible {
+            let _ = ShowWindow(hwnd, SW_SHOWNA);
+        }
+
+        if !pos_ok {
+            return Err(PlatformError::OperationFailed(
+                "SetWindowPos(SWP_FRAMECHANGED) failed while applying WS_EX_TOOLWINDOW".to_string(),
+            ));
+        }
     }
 
     Ok(())

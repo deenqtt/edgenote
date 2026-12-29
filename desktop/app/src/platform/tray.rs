@@ -129,6 +129,16 @@ fn command_stream() -> impl iced::futures::Stream<Item = DesktopCommand> {
     })
 }
 
+fn rgba_byte_len(width: u32, height: u32) -> Result<usize, PlatformError> {
+    let w = usize::try_from(width)
+        .map_err(|_| PlatformError::OperationFailed("PNG width overflow".to_string()))?;
+    let h = usize::try_from(height)
+        .map_err(|_| PlatformError::OperationFailed("PNG height overflow".to_string()))?;
+    w.checked_mul(h)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| PlatformError::OperationFailed("PNG RGBA buffer size overflow".to_string()))
+}
+
 /// Decodes an embedded PNG byte slice into tightly-packed 8-bit RGBA pixels `(rgba, width, height)`.
 pub fn decode_png_rgba(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), PlatformError> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
@@ -149,21 +159,21 @@ pub fn decode_png_rgba(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), PlatformErro
     let rgba = match info.color_type {
         png::ColorType::Rgba => frame.to_vec(),
         png::ColorType::Rgb => {
-            let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
+            let mut out = Vec::with_capacity(rgba_byte_len(info.width, info.height)?);
             for px in frame.chunks_exact(3) {
                 out.extend_from_slice(&[px[0], px[1], px[2], 255]);
             }
             out
         }
         png::ColorType::GrayscaleAlpha => {
-            let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
+            let mut out = Vec::with_capacity(rgba_byte_len(info.width, info.height)?);
             for px in frame.chunks_exact(2) {
                 out.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
             }
             out
         }
         png::ColorType::Grayscale => {
-            let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
+            let mut out = Vec::with_capacity(rgba_byte_len(info.width, info.height)?);
             for &g in frame {
                 out.extend_from_slice(&[g, g, g, 255]);
             }
@@ -335,7 +345,9 @@ pub fn set_autostart_native(enabled: bool) -> Result<(), PlatformError> {
     builder.set_windows_enable_mode(auto_launch::WindowsEnableMode::CurrentUser);
 
     #[cfg(target_os = "macos")]
-    builder.set_macos_launch_mode(auto_launch::MacOSLaunchMode::LaunchAgent);
+    builder
+        .set_macos_launch_mode(auto_launch::MacOSLaunchMode::LaunchAgent)
+        .set_bundle_identifiers(&[crate::platform::SINGLE_INSTANCE_ID]);
 
     let auto = builder.build().map_err(|err| {
         PlatformError::OperationFailed(format!("failed to build AutoLaunch config: {err}"))
@@ -401,6 +413,16 @@ mod tests {
     #[test]
     fn decode_png_rgba_rejects_corrupt_bytes() {
         assert!(decode_png_rgba(b"not a png").is_err());
+    }
+
+    #[test]
+    fn rgba_byte_len_handles_valid_dimensions_and_overflow() {
+        assert_eq!(rgba_byte_len(32, 32), Ok(32 * 32 * 4));
+        assert_eq!(rgba_byte_len(512, 512), Ok(512 * 512 * 4));
+        #[cfg(target_pointer_width = "32")]
+        assert!(rgba_byte_len(u32::MAX, 2).is_err());
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(rgba_byte_len(u32::MAX, 1), Ok((u32::MAX as usize) * 4));
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]

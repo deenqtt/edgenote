@@ -72,19 +72,24 @@ pub fn init_platform_app() -> Result<(), PlatformError> {
 /// `Accessory` activation policy after `winit` boots `NSApp`.
 #[cfg(target_os = "macos")]
 pub fn apply_native_window_chrome(handle: WindowHandle<'_>) -> Result<(), PlatformError> {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return Err(PlatformError::OperationFailed(
+            "apply_native_window_chrome must run on the macOS main thread".to_string(),
+        ));
+    };
+
     let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
         return Err(PlatformError::OperationFailed(
             "expected AppKit window handle on macOS".to_string(),
         ));
     };
 
-    if let Some(mtm) = MainThreadMarker::new() {
-        let app = NSApplication::sharedApplication(mtm);
-        let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-    }
+    let app = NSApplication::sharedApplication(mtm);
+    let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
 
     // SAFETY: `appkit.ns_view` is a live `NSView` pointer borrowed from `iced::window::run` on
-    // the macOS main thread for the duration of this call.
+    // the macOS main thread (verified by `MainThreadMarker::new()` above) for the duration of
+    // this call.
     let ns_view: &NSView = unsafe { appkit.ns_view.cast::<NSView>().as_ref() };
     let Some(ns_window) = ns_view.window() else {
         return Err(PlatformError::OperationFailed(
