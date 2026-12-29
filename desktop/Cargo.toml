@@ -11,6 +11,9 @@ repository = "https://github.com/deenqtt/edgenote"
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+thiserror = "2"
+directories = "6"
+uuid = { version = "1", features = ["v4"] }
 
 [profile.release]
 lto = true

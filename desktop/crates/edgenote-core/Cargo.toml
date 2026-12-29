@@ -8,3 +8,6 @@ description = "Core state, undo/redo history, geometry layout, settings, and cra
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
+directories.workspace = true
+uuid.workspace = true
